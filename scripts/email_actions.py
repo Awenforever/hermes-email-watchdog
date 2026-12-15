@@ -695,11 +695,75 @@ def _explicit_mail_command(raw_typed: str) -> bool:
     return bool(re.match(r"^@(?:回复|转发|原文|提醒|确认发送|取消|召回)(?:\s|$)", typed))
 
 
+INBOUND_EMITTER = "hermes-wechat-enhance"
+INBOUND_CONTRACT = "message-inbound-v1"
+WECHAT_ENHANCE_MIN_VERSION = (3, 5, 6)
+WECHAT_ENHANCE_EMITTER_MIN_VERSION = "3.6.0"
+
+
+def _parse_emitter_version(value: object):
+    match = re.match(r"^\s*v?(\d+)\.(\d+)(?:\.(\d+))?(?:[-+][0-9A-Za-z.\-]+)?\s*$", str(value or ""))
+    if not match:
+        return None
+    major, minor, patch = match.groups()
+    return (int(major), int(minor), int(patch or 0))
+
+
+def _original_question(raw_typed: str) -> bool:
+    return raw_typed.startswith("@原文\n") and bool(raw_typed.split("\n", 1)[1].strip())
+
+
+def _inbound_identity_gate(context: dict, raw_typed: str):
+    """Gate explicit mail commands on the message:inbound identity contract.
+
+    IF-wechat-email-inbound-v1: legacy emitters without identity fields keep
+    the handled commands working but never receive the rewrite decision;
+    identified emitters must match emitter/contract and be at least 3.5.6.
+    """
+    if not _explicit_mail_command(raw_typed):
+        return None
+    emitter = str(context.get("emitter") or "").strip()
+    raw_version = str(context.get("emitter_version") or "").strip()
+    contract = str(context.get("contract") or "").strip()
+    if not emitter and not raw_version and not contract:
+        if _original_question(raw_typed):
+            return _handled(
+                "无法确认 hermes-wechat-enhance 版本；请升级到含 emitter 字段的版本（≥ 3.6.0）后再使用 `@原文` + 问题。",
+                _receipt_key(context, "inbound-identity:legacy-question"),
+            )
+        return None
+    if emitter != INBOUND_EMITTER:
+        return _handled(
+            "未验证的 hermes-wechat-enhance 入站协议版本（需要 emitter=hermes-wechat-enhance、contract=message-inbound-v1）；请升级并对齐 hermes-email-watchdog 与 hermes-wechat-enhance 后重试。",
+            _receipt_key(context, "inbound-identity:unverified"),
+        )
+    version = _parse_emitter_version(raw_version)
+    if version is None:
+        return _handled(
+            "未验证的 hermes-wechat-enhance 入站协议版本（emitter_version 无法解析）；请升级并对齐 hermes-email-watchdog 与 hermes-wechat-enhance 后重试。",
+            _receipt_key(context, "inbound-identity:unverified"),
+        )
+    if version < WECHAT_ENHANCE_MIN_VERSION:
+        return _handled(
+            f"hermes-wechat-enhance 太旧（当前 {raw_version}，需要 ≥ 3.5.6）；请升级后重试。",
+            _receipt_key(context, "inbound-identity:too-old"),
+        )
+    if contract != INBOUND_CONTRACT:
+        return _handled(
+            "未验证的 hermes-wechat-enhance 入站协议版本（需要 contract=message-inbound-v1）；请升级并对齐 hermes-email-watchdog 与 hermes-wechat-enhance 后重试。",
+            _receipt_key(context, "inbound-identity:unverified"),
+        )
+    return None
+
+
 def _handle_inbound_locked(context: dict):
     if context.get("authorized") is not True:
         return None
     raw_typed = str(context.get("message") or "").replace("\r\n", "\n").replace("\r", "\n")
     typed = raw_typed.strip()
+    identity_gate = _inbound_identity_gate(context, raw_typed)
+    if identity_gate is not None:
+        return identity_gate
     reference = context.get("reference") if isinstance(context.get("reference"), dict) else {}
     if not reference.get("present"):
         if _explicit_mail_command(raw_typed):

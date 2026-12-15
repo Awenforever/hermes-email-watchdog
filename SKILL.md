@@ -1,7 +1,7 @@
 ---
 name: hermes-email-watchdog
 description: 安装、个性化配置并运行多账号邮件助理；只读监控邮件，并可在用户逐次确认后创建提醒、回复或转发邮件。
-version: 0.22.7
+version: 0.22.8
 tags: [email, watchdog, notification, read-only, hermes, onboarding]
 ---
 
@@ -54,7 +54,7 @@ Email Watchdog 是独立邮箱助理。监控、分析、附件获取始终只�
 - 缺失或无效配置时调度器保持禁用。
 - 安装不修改 Hermes 核心消息适配器。
 - 默认卸载保留配置与引导状态；purge 必须显式确认并只删除插件自有数据。
-- 渠道传输由 Hermes 适配器负责；微信引用动作需要 `hermes-wechat-enhance >=2.3.0` 提供可持久还原的标准化入站引用事件和通用 `@` 命令桥接。两个插件仍独立安装，WeChat Enhance 不导入或假定 Email Watchdog 存在。
+- 渠道传输由 Hermes 适配器负责；微信引用动作需要 `hermes-wechat-enhance >= 3.5.6`（`@原文` + 问题需含 `message-inbound-v1` 身份字段的 `>= 3.6.0`）提供可持久还原的标准化入站引用事件和通用 `@` 命令桥接。两个插件仍独立安装，WeChat Enhance 不导入或假定 Email Watchdog 存在。
 
 ## 连接与限流
 
@@ -74,4 +74,4 @@ Email Watchdog 是独立邮箱助理。监控、分析、附件获取始终只�
 
 ## 命令适用范围
 
-入站命令（`@回复`/`@转发`/`@提醒`/`@原文`）依赖 `message:inbound`，该事件由 `hermes-wechat-enhance >= 3.5.5` 发出；Hermes Core 不发。故这些命令目前仅限 WeChat，且 `@原文` + 问题 需要 3.5.5 的 `rewrite` 决策，不支持旧版。
+入站命令（`@回复`/`@转发`/`@提醒`/`@原文`/`@确认发送`/`@取消`/`@召回`）依赖 `message:inbound`，该事件由 `hermes-wechat-enhance >= 3.5.6` 发出；Hermes Core 不发。故这些命令目前仅限 WeChat。`@原文` + 问题 依赖 3.6.0 起的 `rewrite` 决策与 `message-inbound-v1` 身份字段（`emitter` / `emitter_version` / `contract`）；旧 emitter 只处理 `handled` 命令，提问会得到升级提示。

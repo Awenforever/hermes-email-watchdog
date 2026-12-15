@@ -45,6 +45,8 @@ tests=(
   test_email_newton_spam_regression.py
   test_email_semantic_provenance_regression.py
   test_email_newton_real_e2e_grounding_regression.py
+  test_email_inbound_identity.py
+  test_email_inbound_bridge.py
 )
 for test in "${tests[@]}"; do
   python3 "${ROOT}/tests/${test}"

@@ -11,6 +11,16 @@ history. It is intentionally separate from the product README.
   only after refreshing the inbound Context Token and resuming durable FIFO.
 - Email Watchdog consumes that optional event but channel plugins must not
   import, require, or special-case Email Watchdog.
+- `message:inbound` identity contract `message-inbound-v1` (coordination ID
+  `IF-wechat-email-inbound-v1`): emitters with identity fields must send
+  `emitter="hermes-wechat-enhance"`, `emitter_version` (read from plugin.yaml
+  at runtime) and `contract="message-inbound-v1"`. Email Watchdog gates explicit
+  mail commands: `< 3.5.6` or unknown contract/emitter gets a handled hint;
+  legacy contexts without all three fields keep `handled` commands working but
+  never receive `rewrite` (`@原文` + question needs >= 3.6.0). Non-explicit chat
+  and unauthorized events return None. Contract SSOT is hermes-wechat-enhance
+  `docs/DEVELOPMENT_MEMORANDUM.md`; startup dependency health is recorded in
+  `status.json` -> `inbound_bridge` (missing / present + version).
 - An email deadline is evidence, not authorization. Store an inert candidate;
   create active reminders only after exact user intent (`@提醒` or selected
   numbers). Date-only deadlines mean 09:00 in the Hermes profile timezone.

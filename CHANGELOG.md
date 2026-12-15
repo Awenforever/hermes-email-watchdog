@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.22.8 - 2026-12-16
+
+Inbound commands now verify the `message:inbound` emitter identity contract
+(`IF-wechat-email-inbound-v1`) and report dependency health at startup.
+
+- Explicit mail commands (`@回复` / `@转发` / `@提醒` / `@原文` / `@确认发送` /
+  `@取消` / `@召回`) are gated by `emitter`, `emitter_version` and `contract`:
+  `emitter_version < 3.5.6` gets a handled upgrade hint; missing, mismatched or
+  unparsable identity fields get a handled unverified-contract hint.
+- Legacy emitters without all three identity fields keep handling `handled`
+  commands, but `@原文` + question now returns a handled upgrade hint (needs
+  hermes-wechat-enhance >= 3.6.0) instead of a rewrite, because 3.5.5 drops
+  rewrite decisions.
+- `gateway:startup` records `inbound_bridge` (`missing`, or `present` with
+  `version` and minimum versions) in `status.json` and logs a warning when
+  hermes-wechat-enhance is missing, outdated, or lacks the identity fields.
+  Message flow is unchanged (Q1-A only; no pre_gateway_dispatch capture).
+- Non-explicit chat and unauthorized events pass through untouched.
+- Docs: the minimum supported hermes-wechat-enhance is now 3.5.6; the
+  `message-inbound-v1` identity contract fields require 3.6.0. Contract SSOT:
+  hermes-wechat-enhance `docs/DEVELOPMENT_MEMORANDUM.md`.
 ## 0.22.7 - 2026-11-17
 
 `@原文` now also answers questions about the cited email.

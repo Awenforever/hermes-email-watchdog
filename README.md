@@ -22,7 +22,7 @@ Email Watchdog 以只读方式持续理解新邮件。它不是机械地“总�
 | 安全告警 | 突出账号、设备、地点、风险和建议动作 |
 | 普通私人邮件 | 按语境给出自然、简洁的提醒 |
 | 需要回复或转发 | 引用推送使用 `@回复` 或 `@转发`，先预览草稿，再确认发送；正文不被模型改写 |
-| 需要就邮件提问 | 引用推送发送 `@原文` 并换行写问题：邮件正文作为被引用资料，这一轮交给 agent 回答（需要 hermes-wechat-enhance >= 3.5.5）；只发 `@原文` 仍是查看原文 |
+| 需要就邮件提问 | 引用推送发送 `@原文` 并换行写问题：邮件正文作为被引用资料，这一轮交给 agent 回答（需要 hermes-wechat-enhance >= 3.6.0，含 `message-inbound-v1` 身份字段；功能最低 >= 3.5.6）；只发 `@原文` 仍是查看原文 |
 | 发出后需要召回 | 引用发送成功通知使用 `@召回`；只报告邮箱服务商的真实结果，不把删除本地副本冒充召回 |
 | 营销、满意度邀请、低价值订阅 | 默认静默，但保留可审计记录 |
 
@@ -149,10 +149,12 @@ plugin-data/hermes-email-watchdog/
 
 [MIT](LICENSE)
 
-### 命令适用范围（2026-11-17）
+### 命令适用范围（2026-12-16 更新）
 
-本插件的入站命令（`@回复`、`@转发`、`@提醒`、`@原文`）依赖 `message:inbound` 事件，该事件由 **hermes-wechat-enhance >= 3.5.5** 在微信入站时发出；Hermes Core 自身不发这个事件。
+本插件的入站命令（`@回复`、`@转发`、`@提醒`、`@原文`、`@确认发送`、`@取消`、`@召回`）依赖 `message:inbound` 事件，该事件由 **hermes-wechat-enhance >= 3.5.6** 在微信入站时发出；Hermes Core 自身不发这个事件。
 
 - 因此这些命令**目前只在 WeChat 渠道可用**，且必须同时安装并启用 hermes-wechat-enhance；
-- `@原文` + 问题 依赖 3.5.5 新增的 `rewrite` 决策；旧版只认 `handled`，会把问题当普通原文请求处理，**不支持旧版**；
-- 未安装或版本过低时，钩子仍会加载但收不到事件，命令静默不生效（邮件推送本身不受影响）。
+- 功能最低版本为 **3.5.6**；旧版 3.5.5 不支持；
+- `@原文` + 问题 依赖 `rewrite` 决策与 `message:inbound` 身份契约 `message-inbound-v1`（context 的 `emitter` / `emitter_version` / `contract` 三个增量字段），需要 **hermes-wechat-enhance >= 3.6.0**（契约 SSOT 在 hermes-wechat-enhance 的 `docs/DEVELOPMENT_MEMORANDUM.md`）；未带身份字段的旧 emitter 仍可处理普通 `handled` 命令，但 `@原文` + 问题 会返回升级提示而非改写；
+- 版本过旧、`contract` 缺失或不符时，明确邮件命令会收到升级/未验证协议提示；非明确命令或未授权事件不受影响；
+- 未安装或版本过低时，钩子仍会加载但收不到 `message:inbound` 事件，命令不会生效（邮件推送本身不受影响）；`gateway:startup` 会在 `status.json` 的 `inbound_bridge` 记录依赖状态（`missing` 或 `present` + 版本）并写 warning 日志。
