@@ -77,6 +77,8 @@ class OriginalQuestionDispatchTests(unittest.TestCase):
         return {
             "platform": "weixin", "authorized": True, "user_id": "paired",
             "message_id": mid, "message": text,
+            "emitter": "hermes-wechat-enhance", "emitter_version": "3.6.0",
+            "contract": "message-inbound-v1",
             "reference": {"present": True, "text": self.notification},
         }
 

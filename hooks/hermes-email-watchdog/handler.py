@@ -124,6 +124,97 @@ def _atomic_write_json_file(path: Path, data: dict) -> None:
         tmp.unlink(missing_ok=True)
 
 
+INBOUND_BRIDGE_PLUGIN = "hermes-wechat-enhance"
+INBOUND_BRIDGE_MIN_VERSION = "3.5.6"
+INBOUND_BRIDGE_IDENTITY_VERSION = "3.6.0"
+
+
+def _version_tuple(value: object):
+    match = re.match(r"^\s*v?(\d+)\.(\d+)(?:\.(\d+))?(?:[-+].*)?\s*$", str(value or ""))
+    if not match:
+        return None
+    major, minor, patch = match.groups()
+    return (int(major), int(minor), int(patch or 0))
+
+
+def _bridge_candidate_dirs():
+    roots = [HERMES_HOME]
+    try:
+        roots.append(SKILL_DIR.parent.parent)
+    except Exception:
+        pass
+    candidates = []
+    try:
+        candidates.append(SKILL_DIR.parent / INBOUND_BRIDGE_PLUGIN)
+    except Exception:
+        pass
+    for root in roots:
+        for kind in ("plugins", "skills"):
+            candidates.append(root / kind / INBOUND_BRIDGE_PLUGIN)
+    seen = set()
+    unique = []
+    for path in candidates:
+        key = str(path)
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    return unique
+
+
+def _manifest_version(manifest: Path) -> str:
+    try:
+        with manifest.open("r", encoding="utf-8", errors="replace") as stream:
+            for index, line in enumerate(stream):
+                if index > 120:
+                    break
+                match = re.match(r"^\s*version:\s*[\"']?([^\s\"'#]+)", line)
+                if match:
+                    return match.group(1).strip()
+    except OSError:
+        return ""
+    return ""
+
+
+def _wechat_enhance_bridge_status() -> dict:
+    """Report whether the optional message:inbound emitter is installed (Q1-A)."""
+    base = {
+        "plugin": INBOUND_BRIDGE_PLUGIN,
+        "min_version": INBOUND_BRIDGE_MIN_VERSION,
+        "identity_contract_min_version": INBOUND_BRIDGE_IDENTITY_VERSION,
+        "checked_at": _now(),
+    }
+    for directory in _bridge_candidate_dirs():
+        for filename in ("plugin.yaml", "SKILL.md"):
+            manifest = directory / filename
+            if manifest.is_file():
+                return {**base, "status": "present", "version": _manifest_version(manifest) or "unknown"}
+    return {**base, "status": "missing"}
+
+
+def _log_inbound_bridge(bridge: dict) -> None:
+    if str(bridge.get("status") or "") != "present":
+        logger.warning(
+            "Hermes Email Watchdog: hermes-wechat-enhance not detected; inbound email commands "
+            "(@回复/@转发/@提醒/@原文) stay unavailable until hermes-wechat-enhance >= 3.5.6 "
+            "(identity contract fields need >= 3.6.0) is installed and enabled"
+        )
+        return
+    version = str(bridge.get("version") or "unknown")
+    parsed = _version_tuple(version)
+    if parsed is None or parsed < _version_tuple(INBOUND_BRIDGE_MIN_VERSION):
+        logger.warning(
+            "Hermes Email Watchdog: hermes-wechat-enhance version %s is older than required >= %s; "
+            "inbound email commands will be rejected with an upgrade hint",
+            version, INBOUND_BRIDGE_MIN_VERSION,
+        )
+    elif parsed < _version_tuple(INBOUND_BRIDGE_IDENTITY_VERSION):
+        logger.warning(
+            "Hermes Email Watchdog: hermes-wechat-enhance version %s lacks the message-inbound-v1 identity fields; "
+            "handled commands work, but @原文 + question needs >= %s",
+            version, INBOUND_BRIDGE_IDENTITY_VERSION,
+        )
+
+
 async def handle(event_type: str, context: dict):
     global _task
     if event_type == "message:inbound":
@@ -134,18 +225,22 @@ async def handle(event_type: str, context: dict):
     if event_type != "gateway:startup":
         return
 
+    bridge = _wechat_enhance_bridge_status()
+    _log_inbound_bridge(bridge)
+
     if not _enabled():
         logger.warning("Hermes Email Watchdog: disabled; startup hook loaded but loop not started")
-        _write_status({"state": "disabled", "updated_at": _now()})
+        _write_status({"state": "disabled", "inbound_bridge": bridge, "updated_at": _now()})
         return
 
     if _task is not None and not _task.done():
         logger.warning("Hermes Email Watchdog: loop already running; skip duplicate startup")
+        _write_status({"inbound_bridge": bridge})
         return
 
     _task = asyncio.create_task(_loop(), name="hermes-email-watchdog-loop")
     _task.add_done_callback(_task_done)
-    _write_status({"state": "starting", "started_at": _now()})
+    _write_status({"state": "starting", "started_at": _now(), "inbound_bridge": bridge})
     logger.warning("Hermes Email Watchdog: readonly scheduler task created")
 
 
