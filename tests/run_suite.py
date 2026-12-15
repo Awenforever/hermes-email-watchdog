@@ -64,9 +64,14 @@ def main() -> int:
             # Some files are standalone checkers that print their own OK marker
             # instead of using unittest; they still assert and exit non-zero on
             # failure, so accept that convention but never an empty run.
-            if '_OK' in (result.stdout or ""):
+            stdout = result.stdout or ""
+            if '_OK' in stdout:
                 total_cases += 1
                 print(f"SCRIPT_CHECKER_OK={path.name}")
+            elif 'ONBOARDING_MATRIX_SKIP=windows-native' in stdout:
+                # Explicit, documented Windows-native skip: the POSIX shebang
+                # fixture cannot run there; this is not a silent empty pass.
+                print(f"SCRIPT_CHECKER_SKIPPED={path.name}")
             else:
                 print(f"NO_TESTS={path.name}", file=sys.stderr)
                 return 1
