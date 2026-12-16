@@ -1,7 +1,7 @@
 ---
 name: hermes-email-watchdog
 description: 安装、个性化配置并运行多账号邮件助理；只读监控邮件，并可在用户逐次确认后创建提醒、回复或转发邮件。
-version: 0.22.9
+version: 0.23.0
 tags: [email, watchdog, notification, read-only, hermes, onboarding]
 ---
 
@@ -55,7 +55,7 @@ Email Watchdog 是独立邮箱助理。监控、分析、附件获取始终只�
 - 安装不修改 Hermes 核心消息适配器。
 - 默认卸载保留配置与引导状态；purge 必须显式确认并只删除插件自有数据。
 - 渠道传输由 Hermes 适配器负责；微信引用动作需要 `hermes-wechat-enhance >= 3.5.6`（`@原文` + 问题需含 `message-inbound-v1` 身份字段的 `>= 3.6.0`）提供可持久还原的标准化入站引用事件和通用 `@` 命令桥接。两个插件仍独立安装，WeChat Enhance 不导入或假定 Email Watchdog 存在。
-- 确定性快速通道默认关闭（`notification.fast_path.enabled=false`）；启用后只处理已通过历史金标回归的邮件族（验证码、GitHub 失败通知、Google 账户安全、npm 发布确认、中信每日汇总），未命中、schema 校验失败或任何异常都回退现有模型路径；只读邮箱、去重与投递不变量不变。
+- 确定性快速通道自 0.23.0 起默认开启（`notification.fast_path.enabled=true`，可用该开关或 `modules.<name>=false` 关闭）：只处理已通过历史金标回归的邮件族（验证码、GitHub 失败通知、Google 账户安全、npm 发布确认、中信每日汇总），未命中、schema 校验失败或任何异常都回退现有模型路径；只读邮箱、去重与投递不变量不变。
 
 ## 连接与限流
 

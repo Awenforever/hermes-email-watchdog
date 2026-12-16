@@ -110,17 +110,18 @@ CITIC_BODY = (
 
 
 class FastPathFrameworkTests(unittest.TestCase):
-    def test_01_default_settings_disable_fast_path(self):
+    def test_01_default_settings_enable_fast_path(self):
         cfg = email_config.DEFAULT_CONFIG["notification"]["fast_path"]
-        self.assertEqual(cfg, {"enabled": False, "modules": {}})
+        self.assertEqual(cfg, {"enabled": True, "modules": {}})
         template = json.loads((ROOT / "references" / "email_watchdog_config.template.json").read_text(encoding="utf-8"))
         self.assertEqual(template["notification"]["fast_path"], cfg)
-        route = email_fast_path.route(
-            _email("[Binance] Login Verification", BINANCE_BODY, "do-not-reply@ses.binance.com"),
-            settings_override={"enabled": False},
-        )
-        self.assertFalse(route["matched"])
-        self.assertIn("disabled", route["reason"])
+        email = _email("[Binance] Login Verification", BINANCE_BODY, "do-not-reply@ses.binance.com")
+        route = email_fast_path.route(email)
+        self.assertTrue(route["matched"])
+        self.assertEqual(route["module"], "verification_code")
+        off = email_fast_path.route(email, settings_override={"enabled": False})
+        self.assertFalse(off["matched"])
+        self.assertIn("disabled", off["reason"])
 
     def test_02_catalog_lists_registered_modules(self):
         names = [item["name"] for item in email_fast_path.module_catalog()]
@@ -467,6 +468,76 @@ class NpmAndCiticModuleTests(unittest.TestCase):
         self.assertIn("CNY 204.17", decision["notification"]["summary"])
         self.assertFalse(self._route(_email("每日交易助手", "unparseable body", "service@service.citiccard.com", account="163"))["matched"])
         self.assertFalse(self._route(_email("其他主题", CITIC_BODY, "service@service.citiccard.com", account="163"))["matched"])
+
+
+class LegacyKeyCleanupTests(unittest.TestCase):
+    """The retired pre-0.14 fast_lane_enabled key must be dropped, not carried."""
+
+    def test_01_helper_drops_only_the_retired_key(self):
+        import email_onboarding
+        source = {"version": 7, "notification": {"fast_lane_enabled": False, "renderer": "intelligent_v2"}}
+        migrated, changed = email_onboarding._migrate_retired_fast_lane_key(source)
+        self.assertTrue(changed)
+        self.assertNotIn("fast_lane_enabled", migrated["notification"])
+        self.assertEqual(migrated["notification"]["renderer"], "intelligent_v2")
+        self.assertIn("fast_lane_enabled", source["notification"])
+        again, changed_again = email_onboarding._migrate_retired_fast_lane_key(migrated)
+        self.assertFalse(changed_again)
+
+    def test_02_sanitize_drops_retired_key_keeps_live_switches(self):
+        import email_onboarding
+        raw = {
+            "version": 7,
+            "notification": {
+                "fast_lane_enabled": False,
+                "renderer": "intelligent_v2",
+                "mode": "production",
+                "fast_path": {"enabled": True, "modules": {"citic_daily": False}},
+            },
+        }
+        cleaned = email_onboarding._sanitize_existing_config(raw)
+        self.assertNotIn("fast_lane_enabled", cleaned["notification"])
+        self.assertEqual(cleaned["notification"]["renderer"], "intelligent_v2")
+        self.assertEqual(cleaned["notification"]["fast_path"], {"enabled": True, "modules": {"citic_daily": False}})
+
+    def test_03_migrate_current_rewrites_custom_config_and_backs_up(self):
+        import email_onboarding
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config_path = root / "config.json"
+            backup_dir = root / "backups"
+            lock_path = root / "onboarding.lock"
+            config_path.write_text(json.dumps({
+                "version": 7,
+                "default_account": "ustc",
+                "accounts": [{"id": "ustc", "label": "USTC", "email": "user@example.edu", "enabled": True}],
+                "notification": {
+                    "renderer": "intelligent_v2",
+                    "mode": "production",
+                    "fast_lane_enabled": False,
+                    "editorial_review_enabled": True,
+                },
+            }), encoding="utf-8")
+            with mock.patch.object(email_onboarding, "CONFIG_PATH", config_path), \
+                 mock.patch.object(email_onboarding, "BACKUP_DIR", backup_dir), \
+                 mock.patch.object(email_onboarding, "TRANSACTION_LOCK_FILE", lock_path), \
+                 mock.patch.object(email_onboarding, "STATE_ROOT", root):
+                result = email_onboarding.migrate_current_config()
+            self.assertTrue(result["passed"])
+            self.assertTrue(result["changed"])
+            stored = json.loads(config_path.read_text(encoding="utf-8"))
+            self.assertNotIn("fast_lane_enabled", stored["notification"])
+            self.assertEqual(stored["notification"]["renderer"], "intelligent_v2")
+            self.assertEqual(stored["notification"]["editorial_review_enabled"], True)
+            self.assertEqual(stored["default_account"], "ustc")
+            self.assertTrue(list(backup_dir.glob("migration-*")))
+            with mock.patch.object(email_onboarding, "CONFIG_PATH", config_path), \
+                 mock.patch.object(email_onboarding, "BACKUP_DIR", backup_dir), \
+                 mock.patch.object(email_onboarding, "TRANSACTION_LOCK_FILE", lock_path), \
+                 mock.patch.object(email_onboarding, "STATE_ROOT", root):
+                second = email_onboarding.migrate_current_config()
+            self.assertTrue(second["passed"])
+            self.assertFalse(second["changed"])
 
 
 class DeliveryIntegrationTests(unittest.TestCase):

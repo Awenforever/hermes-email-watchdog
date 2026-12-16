@@ -64,7 +64,7 @@
     "show_debug_reason": false,
     "suppress_redundant_summary": true,
     "fast_path": {
-      "enabled": false,
+      "enabled": true,
       "modules": {}
     }
   },

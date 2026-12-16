@@ -117,11 +117,11 @@ DEFAULT_CONFIG = {
         "show_time": True,
         "show_debug_reason": False,
         "suppress_redundant_summary": True,
-        # EMAIL_WATCHDOG_FAST_PATH_REGISTRY_V1: opt-in deterministic routing.
-        # Disabled until the operator enables it after gold validation; the
-        # per-module map can switch individual families off.
+        # EMAIL_WATCHDOG_FAST_PATH_REGISTRY_V1: deterministic routing for
+        # validated mail families (0.23.0 default-on). Set enabled=false or a
+        # per-module false to return that mail to the LLM route.
         "fast_path": {
-            "enabled": False,
+            "enabled": True,
             "modules": {},
         },
     },

@@ -469,6 +469,24 @@ def _migrate_known_v6_single_model_policy(data: dict) -> tuple[dict, bool]:
     return cfg, True
 
 
+def _migrate_retired_fast_lane_key(data: dict) -> tuple[dict, bool]:
+    """Drop the dead pre-0.14 `notification.fast_lane_enabled` switch.
+
+    0.14.0 removed the deterministic lane and its config key; 0.23.0 replaces
+    it with `notification.fast_path`. A lingering dead key is confusing next
+    to the live switch, so migrate-current and config sanitize retire it while
+    leaving every live setting untouched.
+    """
+    if not isinstance(data, dict):
+        return data, False
+    notification = data.get("notification")
+    if not isinstance(notification, dict) or "fast_lane_enabled" not in notification:
+        return data, False
+    cfg = copy.deepcopy(data)
+    cfg["notification"].pop("fast_lane_enabled", None)
+    return cfg, True
+
+
 def _sanitize_existing_config(data: dict[str, Any] | None) -> dict[str, Any]:
     source = data if isinstance(data, dict) else {}
     try:
@@ -477,6 +495,7 @@ def _sanitize_existing_config(data: dict[str, Any] | None) -> dict[str, Any]:
         source_version = 1
     allowed = {k: copy.deepcopy(v) for k, v in source.items() if k in ALLOWED_TOP_LEVEL}
     allowed.pop("safety", None)
+    allowed, _ = _migrate_retired_fast_lane_key(allowed)
 
     # Migrate only the repository's known v1 defaults.  Explicitly customized
     # providers, endpoints, models, and notification policies remain untouched.
@@ -1400,7 +1419,8 @@ def migrate_current_config() -> dict[str, Any]:
         migrated, changed_v4 = _migrate_known_v4_presentation_policy(migrated)
         migrated, changed_v5 = _migrate_known_v5_storage_policy(migrated)
         migrated, changed_v6 = _migrate_known_v6_single_model_policy(migrated)
-        changed = changed_v2 or changed_v3 or changed_v4 or changed_v5 or changed_v6
+        migrated, changed_retired = _migrate_retired_fast_lane_key(migrated)
+        changed = changed_v2 or changed_v3 or changed_v4 or changed_v5 or changed_v6 or changed_retired
         if not changed:
             return {
                 "passed": True,

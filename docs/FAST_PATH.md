@@ -1,12 +1,13 @@
 # Deterministic fast path
 
 > Reader: maintainers and reviewers of `hermes-email-watchdog`.
-> Purpose: design, gold evidence and operating contract of the opt-in
-> deterministic fast-path router (`scripts/email_fast_path.py`).
-> As of 2026-12-16 (branch `feat/fast-path-20261216`), the fast path is
-> implemented, gold-validated and **disabled by default**
-> (`notification.fast_path.enabled=false`). Enabling it in production is an
-> explicit operator decision, not part of the release.
+> Purpose: design, gold evidence and operating contract of the deterministic
+> fast-path router (`scripts/email_fast_path.py`).
+> As of 2026-12-16 (release 0.23.0), the fast path is implemented,
+> gold-validated and **enabled by default** (`notification.fast_path.enabled=true`,
+> all modules on). The operator approved the default-on setting and the
+> production rollout after reviewing the gold regression report; set
+> `enabled=false` (or a per-module `false`) to restore the LLM route.
 
 ## 1. Why
 
@@ -19,7 +20,7 @@ E13); controlled verification-code probes averaged ~60 s, of which 47–58 s was
 model time (project E25). At the same time, most production mail volume is
 structurally repetitive and was historically decided with the same output
 every time. The fast path restores a deterministic route for exactly those
-families — as an evidence-bound, opt-in module registry, not as the removed
+families — as an evidence-bound module registry that replaced the removed
 0.13-era regex lane (`1ad7e82`), which was removed because it hard-coded
 categories for *all* mail and could misfile what it did not enumerate.
 
@@ -145,7 +146,7 @@ Top sender families and the routing decision:
 email_delivery.deliver_email (production route, durable lane)
         │
         ├─ email_fast_path.route(email, rule_result, analysis)
-        │      ├─ settings(): notification.fast_path {enabled, modules{}}   (default off)
+        │      ├─ settings(): notification.fast_path {enabled, modules{}}   (default on)
         │      ├─ module registry (import order, per-module boolean toggle)
         │      │      verification_code → github_actions → google_account → npm_publish → citic_daily
         │      ├─ first module that returns a match → decision draft
@@ -180,11 +181,12 @@ Key properties:
   `email_semantic_schema.normalize_and_validate` with the same deterministic
   facts as the semantic route (attachments present, attachment names, link
   inventory).
-* **Config switch.** `notification.fast_path = {"enabled": false, "modules": {}}`
+* **Config switch.** `notification.fast_path = {"enabled": true, "modules": {}}`
   in `email_config.DEFAULT_CONFIG` and
-  `references/email_watchdog_config.template.json`. `modules` maps module
-  `NAME` → bool; an omitted name is enabled. Flipping `enabled` to `false`
-  restores the previous all-LLM route without a code change.
+  `references/email_watchdog_config.template.json` (default-on since 0.23.0).
+  `modules` maps module `NAME` → bool; an omitted name is enabled. Flipping
+  `enabled` to `false` restores the previous all-LLM route without a code
+  change.
 * **No new side effects.** Modules never write mailbox state, never request
   reminders, never create schedules (`reminders=[]`, `deadlines=[]`), never
   produce replyable categories, and never emit `@回复` hints (all fast-path
@@ -382,7 +384,7 @@ An **error** is any owned-field mismatch that is not explained by one of the
 
 ## 7. Operations
 
-### 7.1 Enabling (requires an explicit operator decision)
+### 7.1 Switching (default-on since 0.23.0)
 
 ```json
 "notification": {
@@ -393,11 +395,12 @@ An **error** is any owned-field mismatch that is not explained by one of the
 }
 ```
 
-* Keep `enabled=false` to keep the exact pre-existing behavior (default).
+* Defaults: `enabled=true`, `modules={}` (every module on). No config block
+  is needed to use the fast path.
+* Disable everything: set `enabled=false` (or remove the block and set it to
+  false explicitly) — the LLM route runs exactly as before.
 * Per-module disable: set `modules.<NAME>` to `false`.
-* No restart-free migration is needed: the block is additive; older configs
-  without it resolve to disabled.
-* Rollback: set `enabled=false` (or remove the block) and restart/reload.
+* Rollback: set `enabled=false` and restart/reload.
 
 ### 7.2 Observability
 
@@ -435,9 +438,10 @@ catalog.
   extractor itself is generic and multilingual; registering a provider is a
   table entry.
 * The gold regression ran against the 2026-12-16 production snapshot and the
-  read-only mailbox body fetch; I did not modify production configuration,
-  data, queues, or the running gateway. Production enablement needs a
-  separate operator decision.
+  read-only mailbox body fetch without modifying production configuration,
+  data, queues or the running gateway during analysis. The 0.23.0 release is
+  deployed through the canonical installer and a single `s6-svc` gateway
+  restart under the operator's explicit authorization.
 * The snapshot includes private mail bodies and must stay outside the
   repository (scratch/snapshot directories only). The JSON report echoes
   aggregate counts, rule descriptions, opaque row ids — and the top

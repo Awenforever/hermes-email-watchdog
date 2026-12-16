@@ -3,13 +3,15 @@
 This document records non-negotiable engineering invariants and regression
 history. It is intentionally separate from the product README.
 
-## 2026-12-16 — Deterministic fast path (opt-in)
+## 2026-12-16 — Deterministic fast path (enabled by default since 0.23.0)
 
 - The fast path (`scripts/email_fast_path.py` + `email_fast_path_*` modules)
-  is an opt-in registry in front of the durable semantic route. It is
-  disabled by default (`notification.fast_path.enabled=false`); enabling it
-  is an operator decision backed by the gold regression report, never a
-  release default.
+  is an evidence-bound registry in front of the durable semantic route. Since
+  0.23.0 it is enabled by default
+  (`notification.fast_path.enabled=true`, all modules on) after the operator
+  approved the gold regression report on 2026-12-16; disabling it
+  (`enabled=false` or a per-module `false`) restores the previous all-LLM
+  route without a code change.
 - Modules are pure and evidence-bound. A module may only fire when its
   preconditions match exactly (sender family, subject/body evidence format,
   no attachments); otherwise it returns None and the existing LLM route runs.
@@ -41,6 +43,10 @@ history. It is intentionally separate from the product README.
   fixtures (anti-fraud, invoice, phone, currency, year, link-only) and
   multi-provider format fixtures. Cross-message dedupe is not applied; one
   visible notification bubble corresponds to exactly one email action.
+- The dead pre-0.14 `notification.fast_lane_enabled` config key must not
+  linger next to `notification.fast_path`: `migrate-current` and config
+  sanitize drop it (with backup + atomic write) while preserving every live
+  setting.
 
 ## 2026-12-16 — Hermes v1.0.4 compatibility
 
