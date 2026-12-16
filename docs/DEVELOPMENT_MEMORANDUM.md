@@ -3,6 +3,11 @@
 This document records non-negotiable engineering invariants and regression
 history. It is intentionally separate from the product README.
 
+## 2026-12-16 — Hermes v1.0.4 compatibility
+
+- `requires_hermes` is `>=0.21.3,<1.1` after validating against `nousresearch/hermes-agent:v1.0.4` (upstream commit `3158e0779add`): `hermes plugins validate --json` OK, `hermes plugins doctor --ci` OK, the full plugin suite passes inside the v1.0.4 image (66 files / 727 cases), and the gateway hook loads and emits `gateway:startup` via the v1.0.4 `HookRegistry`.
+- v1.0.4 moved the Weixin platform adapter out of core into the official `hermes-weixin` plugin (not bundled in the v1.0.4 image). The plugin's `weixin` delivery target therefore needs the platform plugin installed on v1.0.4; this is a deployment dependency, not a manifest gate.
+
 ## 2026-10-07 — Quoted-message actions are structured events
 
 - Never infer Weixin quote order or parse a display string. The current user

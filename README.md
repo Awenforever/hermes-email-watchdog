@@ -139,7 +139,7 @@ plugin-data/hermes-email-watchdog/
 
 ## 运行要求
 
-- Hermes `>=0.21.3,<0.22`
+- Hermes `>=0.21.3,<1.1`（已验证 0.21.3–0.22.x 与 1.0.4；v1.0.4 起 Weixin 平台由官方 `hermes-weixin` 插件提供，微信投递需同时安装该平台插件）
 - Python 3.11+
 - [Himalaya](https://github.com/pimalaya/himalaya)
 - Hermes 中已配置且可用的模型

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.22.9 - 2026-12-16
+
+Hermes v1.0.4 compatibility declaration.
+
+- `requires_hermes` widened from `>=0.21.3,<0.23` to `>=0.21.3,<1.1` after
+  validating against `nousresearch/hermes-agent:v1.0.4` (upstream commit
+  `3158e0779add`): `hermes plugins validate --json` all checks OK; `hermes
+  plugins doctor --ci` OK (runtime discovery, manifest parsing, import,
+  registration); full suite 66 files / 727 cases; gateway `HOOK.yaml` hook
+  loads and `gateway:startup` emits under v1.0.4.
+- Runtime smoke confirmed `gateway.run._gateway_runner_ref`,
+  `hermes_time.get_timezone_name`, `hermes_constants.get_hermes_home` and
+  `hermes_cli.plugins_context.register_cli_command` remain available.
+- Note: v1.0.4 moved the Weixin platform adapter out of core to the official
+  `hermes-weixin` plugin (not bundled in the v1.0.4 image); the `weixin`
+  delivery target still needs an installed adapter plugin on v1.0.4.
 ## 0.22.8 - 2026-12-16
 
 Inbound commands now verify the `message:inbound` emitter identity contract
