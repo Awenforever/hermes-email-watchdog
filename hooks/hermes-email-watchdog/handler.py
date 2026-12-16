@@ -1036,12 +1036,62 @@ async def _drain_spool(path, state):
     return handled
 
 
+def _enqueue_agently_keepalive_alerts(alerts: object) -> list[str]:
+    """Queue keepalive failure alerts through the normal durable outbox."""
+    queued = []
+    for alert in alerts or []:  # type: ignore[union-attr]
+        if not isinstance(alert, dict):
+            continue
+        text = str(alert.get("text") or "").strip()
+        if not text:
+            continue
+        metadata = alert.get("metadata") if isinstance(alert.get("metadata"), dict) else {}
+        try:
+            entry = _outbox_prepare(text, metadata)
+        except Exception as exc:
+            logger.warning("Hermes Email Watchdog: could not queue agently keepalive alert: %r", exc)
+            continue
+        queued.append(str(entry.get("delivery_id") or entry.get("id") or ""))
+    return queued
+
+
+async def _agently_keepalive_step() -> dict:
+    """Run the due Agently credential refresh and queue any edge alerts."""
+    try:
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        import email_agently_keepalive
+
+        result = await asyncio.to_thread(email_agently_keepalive.tick)
+    except Exception as exc:
+        logger.warning("Hermes Email Watchdog: agently keepalive tick failed: %r", exc)
+        return {}
+    if not isinstance(result, dict):
+        return {}
+    summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
+    alerts = result.get("alerts") if isinstance(result.get("alerts"), list) else []
+    if alerts:
+        queued = _enqueue_agently_keepalive_alerts(alerts)
+        logger.warning(
+            "Hermes Email Watchdog: agently keepalive queued alerts=%s",
+            queued,
+        )
+    if result.get("ran"):
+        logger.warning(
+            "Hermes Email Watchdog: agently keepalive refreshed workspaces=%s result=%s",
+            list(summary.get("stores") or {}),
+            summary.get("last_result"),
+        )
+    return summary
+
+
 async def _run_once():
     if _once_lock.locked():
         logger.warning("Hermes Email Watchdog: previous run still active; skip overlap")
         return
 
     async with _once_lock:
+        keepalive_summary = await _agently_keepalive_step()
         flush = await _flush_outbox()
         if flush.get("sent"):
             logger.warning("Hermes Email Watchdog: flushed pending outbox count=%s", flush.get("sent"))
@@ -1079,6 +1129,7 @@ async def _run_once():
             "interval_seconds": _interval_seconds(),
             "outbox_file": str(OUTBOX_FILE),
             "outbox_flush": flush,
+            "agently_keepalive": keepalive_summary,
         }
         delivery_error = ""
 

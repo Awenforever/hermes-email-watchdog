@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.24.0 - 2026-12-16
+
+Periodic Agently OAuth credential keepalive owned by the watchdog loop.
+
+- New `scripts/email_agently_keepalive.py` plus `agently_keepalive` config
+  block (`enabled`, `interval_hours` default 12, `timeout_seconds` 30,
+  `workspaces` default `["hermes"]`, `alert_on_failure`, `cli`).
+  The hook loop calls it on every cycle; when due it forces
+  `agently-cli auth refresh` once per workspace with that workspace's
+  `AGENTLY_WORKSPACE` environment and records per-workspace status/expiry in
+  `agently_keepalive.json` (also surfaced in `status.json`).
+- Missing CLI or a workspace that was never logged in is a silent no-op.
+  Definitive failures (`invalid_grant`, or credentials lost after a healthy
+  state) enqueue one edge-triggered alert through the normal durable
+  notification outbox per failure cycle; transient timeout/transport errors
+  alert only after two consecutive failures. Alerts are cleared on recovery.
+- `agently-cli` remains a credential control-plane call only; the dead
+  Agently mail transport stays removed (test allowlist updated for the
+  control-plane module).
+
 ## 0.23.2 - 2026-12-16
 
 Verification codes render in a fenced code block for tap-to-copy.
