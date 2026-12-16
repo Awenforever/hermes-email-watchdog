@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.23.2 - 2026-12-16
+
+Verification codes render in a fenced code block for tap-to-copy.
+
+- Fast-path verification-code cards and the composer's code-card branch now
+  wrap the code in a fenced code block (```` ```\n<code>\n``` ````) instead of
+  inline code (``## `code` ``), so the code can be tapped/copied directly
+  from a WeChat push. The chrome, sender/subject block and interaction
+  guidance are unchanged.
+- Gold regression unchanged (0 unexplained errors; card template fact checks
+  1561/1561 with the fenced block required for verification codes); card
+  conformance now records the deliberate block-vs-inline presentation change.
+
 ## 0.23.1 - 2026-12-16
 
 Gold-style deterministic fast-path cards and a shorter model tag.

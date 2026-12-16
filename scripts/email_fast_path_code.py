@@ -336,7 +336,7 @@ def evaluate(
         "version": VERSION,
         "confidence": 0.99,
         "decision": decision,
-        "card": email_fast_path.card_body(email, f"**验证码**\n## `{code}`"),
+        "card": email_fast_path.card_body(email, f"**验证码**\n```\n{code}\n```"),
         "facts": {
             "provider": str(profile["id"]),
             "service": service,

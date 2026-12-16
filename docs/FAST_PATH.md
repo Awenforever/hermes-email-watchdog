@@ -3,7 +3,7 @@
 > Reader: maintainers and reviewers of `hermes-email-watchdog`.
 > Purpose: design, gold evidence and operating contract of the deterministic
 > fast-path router (`scripts/email_fast_path.py`).
-> As of 2026-12-16 (release 0.23.1), the fast path is implemented,
+> As of 2026-12-16 (release 0.23.2), the fast path is implemented,
 > gold-validated and **enabled by default** (`notification.fast_path.enabled=true`,
 > all modules on). Fast-path cards render deterministic gold-style module
 > templates under the shared chrome, and the delivery model tag is the short
@@ -239,8 +239,10 @@ guidance, so matched mail keeps the historical gold card layout:
   (AccountChooser link from the mail) and `查看账户安全通知`.
   Data sharing: `**共享摘要**` with `应用` / `共享时间`.
 * **CITIC daily**: `**<M>月<D>日交易汇总**` with `当日交易合计 **CNY X**`.
-* **Verification code**: `**验证码**` + `## \`<code>\`` (identical to the
-  historical composer code card).
+* **Verification code**: `**验证码**` + a fenced code block
+  (` ```\n<code>\n``` `) so a WeChat recipient can tap the block to copy
+  (0.23.2; historical composer gold cards used ``## `code` `` inline; the
+  same fenced block is used by the composer's code-card branch).
 
 The model tag shown under fast-path deliveries is the short `fastpath`
 (module identity stays in `fast_path={module,version}` and
@@ -393,12 +395,14 @@ An **error** is any owned-field mismatch that is not explained by one of the
     fact checks 1561/1561.
   * Negative cases: 5/5 pass (never fire; tax-invoice extractor returns no
     code).
-  * Card conformance (10 LLM verification-code rows): 1 exact match
-    (OpenAI mail, byte-identical card); 6 composer-era cards share identical
-    chrome and `## \`code\`` section, the gold card only adds blocks that are
-    documented gold defects/extras (`**需要处理** - Please do`, mined risk
-    notes, editorial links); 3 are pre-composer adaptive-era cards whose
-    layout differs by era.
+  * Card conformance (10 LLM verification-code rows): 0 byte-identical (the
+    code is intentionally a fenced block since 0.23.2); 7 composer-era cards
+    share identical chrome and carry the same code in a fenced block where
+    the gold card uses ``## `code` `` (the gold cards add only documented
+    gold defects/extras: `**需要处理** - Please do`, mined risk notes,
+    editorial links); 3 are pre-composer adaptive-era cards whose layout
+    differs by era. Card template fact checks require the fenced code block
+    on all 10 rows (10/10).
 * Documented expected differences (field-mismatch entries, with row ids and
   samples in the JSON report):
 

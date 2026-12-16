@@ -120,8 +120,8 @@ Copyright © Mitce, All rights reserved.""",
             "risk": {"level": "none", "notes": []},
         }
         text = composer.render_notification(email, decision)["text"]
-        self.assertIn("## `943433`", text)
-        self.assertNotIn("## `2026`", text)
+        self.assertIn("```\n943433\n```", text)
+        self.assertNotIn("```\n2026\n```", text)
 
     def test_footer_mechanics_inside_model_point_are_not_highlights(self):
         email = {

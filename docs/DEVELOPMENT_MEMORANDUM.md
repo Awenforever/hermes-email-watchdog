@@ -26,7 +26,8 @@ history. It is intentionally separate from the product README.
   persist `decision_source="fast_path"` / `model="fastpath"`, and keep the
   one-bubble-per-email and read-only mailbox invariants. Fast-path cards never
   fall back to a generic "邮件摘要" paragraph card when the module provides a
-  template.
+  template. Verification-code cards wrap the code in a fenced code block so
+  the recipient can tap-copy it from the WeChat push (0.23.2).
 - Fast-path decisions own only fields with deterministic gold: category,
   content_mode, should_notify, action/deadline/risk/attachments/reminders
   policy values and fact-preserving template summaries. Where historical

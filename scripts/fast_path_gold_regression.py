@@ -686,7 +686,7 @@ def run(data_root: Path, *, render_cards: bool = True) -> Dict[str, Any]:
                 if facts.get("run_url") and str(facts["run_url"]) not in card_text:
                     card_missing.append("run_url")
             elif module == "verification_code":
-                if f"## `{facts.get('code')}`" not in card_text:
+                if f"```\n{facts.get('code')}\n```" not in card_text:
                     card_missing.append("code_block")
             elif module == "google_account":
                 if facts.get("google_type") == "new_signin" and facts.get("device") and str(facts["device"]) not in card_text:
@@ -801,19 +801,24 @@ def run(data_root: Path, *, render_cards: bool = True) -> Dict[str, Any]:
             normalized_gold = "\n".join(line.rstrip() for line in gold_text.strip().splitlines())
             if normalized_ours == normalized_gold:
                 label = "exact_match"
+            elif "## `" not in normalized_gold:
+                # Pre-composer (adaptive-era) gold cards use a different layout.
+                label = "gold_pre_composer_card_format"
             else:
-                # Composer-era gold cards share the canonical code section.
+                # 0.23.2 renders the code as a fenced block (tap-to-copy) where
+                # composer-era gold cards used ``## `code` ``.
                 code = str((item["route"].get("facts") or {}).get("code") or "")
                 chrome_ours = normalized_ours.split("**验证码**")[0]
                 chrome_gold = normalized_gold.split("**验证码**")[0]
-                code_line = f"## `{code}`"
-                if code and code_line in normalized_ours and code_line in normalized_gold:
+                if (
+                    code
+                    and f"```\n{code}\n```" in normalized_ours
+                    and f"## `{code}`" in normalized_gold
+                ):
                     if chrome_ours == chrome_gold:
-                        label = "same_chrome_and_code_gold_has_extra_sections"
+                        label = "same_chrome_and_code_block_style_vs_gold"
                     else:
                         label = "same_code_different_chrome"
-                elif "## `" not in normalized_gold:
-                    label = "gold_pre_composer_card_format"
                 else:
                     label = "other_difference"
             cards[label] += 1
