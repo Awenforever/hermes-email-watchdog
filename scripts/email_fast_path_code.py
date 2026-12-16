@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Fast-path module: verification-code emails from registered providers.
+"""Fast-path module: verification-code emails from any sender.
 
-A registered provider must match the sender AND the subject family AND the
-body must yield one grounded code.  Unknown senders, messages without a usable
-code, anti-fraud education, tax-invoice check codes and link-only verification
-mails return None so the durable semantic model keeps ownership.  The code and
-validity extractors are shared by every provider profile and accept the
-Chinese / English / alphanumeric formats observed in the historical mailbox
-corpus.
+Registered provider profiles (Binance, Bybit, OpenAI, npm, USTC) keep their
+deterministic service identity and importance tier.  Any other sender is
+eligible through the generic policy when the message carries a grounded
+verification code plus explicit verification-code intent in its subject/body;
+the code and validity extractors reject anti-fraud education, tax-invoice
+check codes, phone numbers, amounts, years and link-only verification mails.
+Attachments, missing codes and messages without verification intent return
+None so the durable semantic model keeps ownership.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from typing import Any, Dict, List, Mapping, Optional
 import email_fast_path
 
 NAME = "verification_code"
-VERSION = "1"
+VERSION = "2"
 MARKER = "EMAIL_WATCHDOG_FAST_PATH_CODE_V1"
 
 # Provider profiles: deterministic service identity + importance tier derived
@@ -82,10 +83,31 @@ _ALNUM_CODE_RE = re.compile(
 _URL_RE = re.compile(r"(?i)https?://[^\s<>\"'）)】>]+")
 _EMAIL_RE = re.compile(r"(?i)\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 _INVOICE_RE = re.compile(r"(?i)票据|发票|税款|税额|价税|invoice|tax\s+id")
+_PROMO_RE = re.compile(
+    r"(?i)优惠码|折扣码|优惠券|促销|满减|立减|"
+    r"coupon|promo(?:\s+code)?|discount(?:\s+code)?|checkout|shop\s+now|buy\s+now|%\s*off"
+)
 _AMOUNT_LEFT_RE = re.compile(r"(?i)(?:[¥￥$€£]|cny|usd|rmb|eur|hkd)\s*$")
 _AMOUNT_RIGHT_RE = re.compile(r"(?i)^\s*(?:元|美元|块|usd|cny|rmb|eur|hkd)\b")
 _PHONE_HINT_RE = re.compile(r"(?i)(?:电话|热线|传真|手机|致电|联系.{0,4}(?:我们|客服)|tel|phone|fax|call)\W{0,6}$")
 _ID_HINT_RE = re.compile(r"(?i)(?:订单|单号|编号|邮编|邮编|order|postal|zip)\s*[:：#]?\s*$")
+# Intent phrases that identify a verification-code mail even when the core
+# keyword vocabulary above is not used verbatim (e.g. "verify your email",
+# "Your Code - 123456").
+_VC_INTENT_RE = re.compile(
+    r"(?is)(?:" + _KW + r")|"
+    r"verify\s+(?:your\s+)?(?:e-?mail|account|login|identity|address)|"
+    r"confirm\s+(?:your\s+)?(?:e-?mail|account|address)|"
+    r"your\s+code\b"
+)
+_CODE_STOPWORDS = frozenset({
+    "below", "above", "please", "confirm", "verify", "account", "security",
+    "support", "thanks", "hello", "email", "login", "password", "expired",
+    "expires", "valid", "window", "reward", "points", "voucher", "coupon",
+    "click", "button", "submit", "continue", "ignore", "here", "your",
+    "this", "that", "code", "codes", "using", "enter", "input", "apply",
+    "signin",
+})
 
 _VALIDITY_PATTERNS = (
     # 有效期为5分钟 / 有效时长为 5 分钟 / valid for 30 minutes / validity period of 10 minutes
@@ -140,15 +162,26 @@ def _mask_noise(text: str) -> str:
     return _EMAIL_RE.sub(lambda match: " " * len(match.group(0)), masked)
 
 
-def _candidate_rejected(text: str, start: int, end: int, code: str) -> bool:
+def _candidate_rejected(text: str, start: int, end: int, code: str, source: str = "") -> bool:
     if not any(char.isdigit() for char in code):
-        return True
-    if len(code) == 4 and code.isdigit() and 1900 <= int(code) <= 2099:
+        # Numeric/mixed-case codes dominate; the only no-digit shape accepted
+        # is an explicitly anchored mixed-case token (e.g. "您的验证码 Lfgoyk").
+        mixed_case = any(char.isupper() for char in code) and any(char.islower() for char in code)
+        if (
+            source != "anchored"
+            or not (5 <= len(code) <= 8)
+            or not mixed_case
+            or code.lower() in _CODE_STOPWORDS
+        ):
+            return True
+    elif len(code) == 4 and code.isdigit() and 1900 <= int(code) <= 2099:
         return True
     left = text[max(0, start - 30):start]
     right = text[end:end + 12]
     window = text[max(0, start - 90):min(len(text), end + 90)]
     if _INVOICE_RE.search(window):
+        return True
+    if _PROMO_RE.search(window):
         return True
     if _AMOUNT_LEFT_RE.search(left) or _AMOUNT_RIGHT_RE.search(right):
         return True
@@ -176,7 +209,7 @@ def extract_code(text: str) -> Optional[Dict[str, Any]]:
 
     def consider(code: str, start: int, end: int, score: int, source: str) -> None:
         nonlocal best
-        if _candidate_rejected(masked, start, end, code):
+        if _candidate_rejected(masked, start, end, code, source):
             return
         # Inside the same e-mail the same code can repeat; keep the best score.
         if code in seen and seen[code] >= score:
@@ -278,6 +311,24 @@ def match_provider(sender: str, subject: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _generic_service(email: Mapping[str, Any], sender: str) -> str:
+    name = str(email.get("from_name") or "").strip()
+    if name:
+        return name[:80]
+    if sender and "@" in sender:
+        return sender[:80]
+    return "未知服务"
+
+
+def _generic_intent(subject: str, body: str, found: Mapping[str, Any]) -> bool:
+    text = f"{subject}\n{body}"
+    if _KW_RE.search(text):
+        return True
+    # Label-only anchors ("Your code is: 922779") need an explicit verify /
+    # confirm phrase to qualify as verification-code intent.
+    return str(found.get("source") or "") == "label" and bool(_VC_INTENT_RE.search(text))
+
+
 def _summary(service: str, code: str, validity: Mapping[str, Any]) -> str:
     tail = "请勿向他人泄露；如非本人操作，请忽略本邮件或检查账户安全。"
     minutes = validity.get("minutes")
@@ -303,25 +354,36 @@ def evaluate(
     if not sender:
         return None
     subject = str(email.get("subject") or "").strip()
-    profile = match_provider(sender, subject)
-    if not profile:
-        return None
     body = str(email.get("body") or email.get("body_plain") or email.get("text") or "")
     text = subject + "\n" + body
+    profile = match_provider(sender, subject)
     found = extract_code(text)
     if not found:
         return None
+    if profile is None:
+        if not _generic_intent(subject, body, found):
+            return None
+        profile = {
+            "id": "generic",
+            "service": _generic_service(email, sender),
+            "importance": "high",
+        }
     code = str(found["code"])
     validity = extract_validity(text)
     service = str(profile["service"])
     message_key = str(context.get("message_key") or "")
+    importance_reason = (
+        f"fast-path provider profile: {profile['id']}"
+        if profile["id"] != "generic"
+        else "fast-path generic verification-code policy: high"
+    )
     decision = email_fast_path.decision_draft(
         message_key=message_key,
         category="verification_code",
         label="验证码",
-        confidence=0.99,
+        confidence=0.99 if profile["id"] != "generic" else 0.96,
         importance=str(profile["importance"]),
-        importance_reason=f"fast-path provider profile: {profile['id']}",
+        importance_reason=importance_reason,
         summary=_summary(service, code, validity),
         content_mode="code_card",
         special_card="code",

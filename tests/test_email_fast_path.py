@@ -226,9 +226,9 @@ class VerificationCodeModuleTests(unittest.TestCase):
         cases = [
             ("[Bybit]谷歌验证器绑定成功", "您已成功将谷歌验证器绑定至 Bybit 账户。为提升账户安全性，请确保所有密钥均安全存储。", "noreply@email-service.bybit.com"),
             ("[Bybit]新设备登录提示", "新设备登录提示：Windows 设备，IP 203.0.113.5，验证码请勿泄露。", "email-service.bybit.com"),
-            ("您的验证码是 87013，5 分钟内有效", "您的验证码是 87013，5 分钟内有效。", "demo-sender@example.test"),
             ("[Binance] Login Verification", "Your account settings were updated. No code here.", "do-not-reply@ses.binance.com"),
             ("重要提醒：多名同学遭遇境外诈骗，请注意防范！", "诈骗分子会索要银行卡密码、短信验证码，请提高警惕。", "outgoing@ustc.edu.cn"),
+            ("Your verification code", "Enter your verification code: Below", "demo-sender@example.test"),
         ]
         for subject, body, sender in cases:
             route = self._route(_email(subject, body, sender))
@@ -273,6 +273,9 @@ class VerificationCodeModuleTests(unittest.TestCase):
             # Currency amount and year are not codes.
             "验证码订单金额 445566 元，活动截至 2026 年。",
             "Is your code 2026? 验证码活动 2026。",
+            # Promotional coupon codes are not verification codes.
+            "Use code SAVE20 at checkout for 20% off. 优惠码 SAVE20，立减 20 元。",
+            "Your promo code: WELCOME10 — shop now.",
         ]
         for text in cases:
             self.assertIsNone(email_fast_path_code.extract_code(text), text)
@@ -307,6 +310,55 @@ class VerificationCodeModuleTests(unittest.TestCase):
         email["has_attachments"] = True
         route = self._route(email)
         self.assertFalse(route["matched"])
+
+    def test_08_generic_sender_content_anchored_codes_match(self):
+        cases = [
+            ("[GLAT-01] 登录验证码 482913",
+             "你好，\n\n你的登录验证码是 482913，10 分钟内有效。请在登录页面输入此验证码完成验证。",
+             "valentines@agent.qq.com", "482913", 10),
+            ("[Bybit]邮箱验证码 R20-lat-1-826237",
+             "您的邮箱验证码是 826237，5 分钟内有效。为保障账户安全，请勿向他人透露。",
+             "king_wedo@163.com", "826237", 5),
+            ("[verifi-2-87013] 登录验证码 2",
+             "您的验证码是 87013，5 分钟内有效。如非本人操作请忽略本邮件。",
+             "valentines@agent.qq.com", "87013", 5),
+            ("[CLEAN:code-054136] 登录验证码 054136",
+             "您的验证码是 054136，5 分钟内有效。",
+             "valentines@agent.qq.com", "054136", 5),
+            ("Use 067977 to set up recovery email",
+             "Google Verify recovery email wants to use your email address as their recovery email. "
+             "Use this code to finish setting up your recovery email: 067977 This code will expire in 24 hours.",
+             "noreply@google.com", "067977", 1440),
+            ("Your email confirmation code",
+             "Your email confirmation code 96 Confirm your email, please "
+             "Your email confirmation code: QwET7H Best suppliers, best solutions.",
+             "no-reply@mg.hero-sms.com", "QwET7H", None),
+            ("您的用于确认邮箱的验证码",
+             "您的用于确认邮箱的验证码 96 \r\n请确认您的邮箱\r\n您的用于确认邮箱的验证码\r\nLfgoyk\r\nBest suppliers",
+             "no-reply@mg.hero-sms.com", "Lfgoyk", None),
+            ("Fwd: Your Code - 922779",
+             "> Hello Your code is: 922779. Use it to verify your email for Login.",
+             "someone@example.test", "922779", None),
+        ]
+        for subject, body, sender, code, minutes in cases:
+            route = self._route(_email(subject, body, sender))
+            self.assertTrue(route["matched"], subject)
+            self.assertEqual(route["module"], "verification_code")
+            self.assertEqual(route["facts"]["provider"], "generic")
+            self.assertEqual(route["facts"]["code"], code)
+            self.assertEqual(route["facts"]["validity_minutes"], minutes, subject)
+            self.assertEqual(route["decision"]["importance"]["level"], "high")
+            self.assertEqual(route["decision"]["notification"]["content_mode"], "code_card")
+            self.assertIn(code, route["decision"]["notification"]["summary"])
+            self.assertIn(f"```\n{code}\n```", route["card"])
+
+    def test_09_generic_service_name_uses_from_name_then_sender(self):
+        named = self._route(_email("登录验证码 482913", "您的验证码是 482913，10 分钟内有效。",
+                                   "valentines@agent.qq.com", from_name="VaLentines"))
+        self.assertEqual(named["facts"]["service"], "VaLentines")
+        unnamed = self._route(_email("登录验证码 482913", "您的验证码是 482913，10 分钟内有效。",
+                                     "sender@example.test"))
+        self.assertEqual(unnamed["facts"]["service"], "sender@example.test")
 
 
 class GitHubModuleTests(unittest.TestCase):

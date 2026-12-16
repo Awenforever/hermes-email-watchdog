@@ -75,6 +75,23 @@ RULES: Dict[str, Dict[str, str]] = {
         "description": "Historical gold sets action.required=True with artifact descriptions "
                        "('Please do' or a truncated subject fragment); a code mail requests no reply.",
     },
+    "gold_noise_vc_category": {
+        "kind": "gold_noise",
+        "description": "Three clear verification-code mails from non-registry senders (HeroSMS x2, "
+                       "Google recovery email) were labelled unknown_needs_llm by the historical LLM; "
+                       "the content-anchored code proves verification_code.",
+    },
+    "gold_noise_vc_content_mode": {
+        "kind": "gold_noise",
+        "description": "The same three mislabelled verification-code rows were delivered as "
+                       "summary_only; fast path renders them as code_card.",
+    },
+    "gold_noise_vc_importance": {
+        "kind": "gold_noise",
+        "description": "Non-registry verification-code senders have no deterministic importance in "
+                       "gold (majority high; one low probe and two normal mislabels); fast path policy "
+                       "for the generic provider is high.",
+    },
     "policy_github_importance": {
         "kind": "policy",
         "description": "GitHub CI failure notifications: gold importance is split 694 normal vs 519 low "
@@ -408,6 +425,16 @@ def explain_mismatch(
             return "gold_noise_vc_risk"
         if field == "action_required" and gold["action_required"]:
             return "gold_defect_vc_action_artifact"
+        if field == "category" and gold["category"] == "unknown_needs_llm":
+            return "gold_noise_vc_category"
+        if field == "content_mode" and gold["category"] == "unknown_needs_llm":
+            return "gold_noise_vc_content_mode"
+        if (
+            field == "importance"
+            and facts.get("provider") == "generic"
+            and gold["importance"] in {"low", "normal"}
+        ):
+            return "gold_noise_vc_importance"
     elif module == "github_actions":
         if field == "importance" and gold["importance"] in {"normal", "low"}:
             return "policy_github_importance"
@@ -459,11 +486,11 @@ def _gold_code(row: Mapping[str, Any], gold: Mapping[str, Any]) -> str:
     code = gold.get("code")
     if code:
         return str(code)
-    text = row.get("notification_text") or ""
+    text = (row.get("notification_text") or "").replace("**", "")
     match = re.search(r"##\s*`([0-9A-Za-z]{4,8})`", text)
     if match:
         return match.group(1)
-    match = re.search(r"验证码(?:：|为|是)?\s*`?([0-9A-Za-z]{4,8})`?", text)
+    match = re.search(r"(?:验证码|确认码)(?:：|为|是)?\s*`?([0-9A-Za-z]{4,8})`?", text)
     if match:
         return match.group(1)
     joined = " ".join([gold.get("summary") or ""] + [str(item) for item in gold.get("key_points") or []])
@@ -742,8 +769,6 @@ def run(data_root: Path, *, render_cards: bool = True) -> Dict[str, Any]:
          "no verification code exists in the body."),
         ("google_support_request", "gmail:7086", "Google Support region change is account_status_notice, "
          "not a security alert."),
-        ("generic_test_sender", "Gmail:6632", "Synthetic test sender is not a registered provider; "
-         "importance is non-deterministic in gold (high/urgent/low) so the LLM keeps ownership."),
         ("tax_invoice_check_code", "USTC:1599727135", "Tax-invoice check code (票据校验码) must never be "
          "extracted as a verification code."),
     ]
