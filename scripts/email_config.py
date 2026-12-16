@@ -117,6 +117,13 @@ DEFAULT_CONFIG = {
         "show_time": True,
         "show_debug_reason": False,
         "suppress_redundant_summary": True,
+        # EMAIL_WATCHDOG_FAST_PATH_REGISTRY_V1: opt-in deterministic routing.
+        # Disabled until the operator enables it after gold validation; the
+        # per-module map can switch individual families off.
+        "fast_path": {
+            "enabled": False,
+            "modules": {},
+        },
     },
     # EMAIL_WATCHDOG_SEMANTIC_MEMORY_CONFIG_SHADOW_V1
     "semantic_memory": {

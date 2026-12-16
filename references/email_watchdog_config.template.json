@@ -62,7 +62,11 @@
     "show_category": true,
     "show_time": true,
     "show_debug_reason": false,
-    "suppress_redundant_summary": true
+    "suppress_redundant_summary": true,
+    "fast_path": {
+      "enabled": false,
+      "modules": {}
+    }
   },
   "semantic_memory": {
     "enabled": true,

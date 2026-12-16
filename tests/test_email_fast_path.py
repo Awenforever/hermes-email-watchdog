@@ -1,0 +1,725 @@
+#!/usr/bin/env python3
+"""Contract, unit and delivery-integration tests for the email fast path."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import email_assistant_composer
+import email_config
+import email_delivery
+import email_fast_path
+import email_fast_path_citic
+import email_fast_path_code
+import email_fast_path_github
+import email_fast_path_google
+import email_fast_path_npm
+import email_semantic_schema
+
+
+def _email(subject, body, from_email, from_name="", account="Gmail", **extra):
+    data = {
+        "id": "test:1",
+        "account": account,
+        "subject": subject,
+        "from_name": from_name,
+        "from_email": from_email,
+        "body": body,
+        "has_attachments": False,
+        "attachments": [],
+        "links": [],
+        "date_received": "2026-12-12T08:41:53+00:00",
+        "date_sent": "Sat, 12 Dec 2026 08:41:53 +0000",
+    }
+    data.update(extra)
+    return data
+
+
+BINANCE_BODY = (
+    "96 Login Verification Your verification code 898176 The verification code will be valid "
+    "for 30 minutes. Please do not share this code with anyone. Don't recognize this activity? "
+    "Please reset your password and contact customer support immediately."
+)
+BYBIT_BODY = (
+    "尊敬的Bybit用户,\n您正在设置防钓鱼码\n您的邮箱验证码为 811675 （有效期为5分钟）。\n"
+    "为了您账户的安全，请勿将此验证码共享给他人（包括Bybit工作人员）。"
+)
+NPM_OTP_BODY = (
+    "Welcome to npm, demo-user! To complete your npm sign up, you are requested to enter the "
+    "one-time password (OTP) provided in this email. The OTP code is: 13496611"
+)
+OPENAI_BODY = "你的 OpenAI 临时验证码 输入此临时验证码以继续： 119379 如果你未尝试将电子邮件地址关联到你的账户，请忽略此电子邮件。"
+
+GITHUB_BODY = (
+    "[owner/repo] docs-check workflow run\n\nRepository: owner/repo\nWorkflow: docs-check\n"
+    "Duration: 23.0 seconds\nFinished: 2026-12-15 16:04:56 UTC\n\n"
+    "View results: https://github.com/owner/repo/actions/runs/49584345053\n\nJobs:\n"
+    " * check failed (2 annotations)\n"
+    " * static succeeded (1 annotation)\n"
+)
+
+GOOGLE_SIGNIN_BODY = (
+    "[image: Google] A new sign-in on Windows user@example.test We noticed a new sign-in to your "
+    "Google Account on a Windows device. If this was you, you don\u2019t need to do anything."
+)
+GOOGLE_SIGNIN_COPY_BODY = (
+    "This is a copy of a security alert sent to user@example.test. recovery@example.edu is the "
+    "recovery email for this account. [image: Google] A new sign-in on MI 8 user@example.test "
+    "We noticed a new sign-in to your Google Account on a MI 8 device."
+)
+GOOGLE_BACKUP_BODY = (
+    "[image: Google] 2-Step Verification backup codes generated user@example.test New backup "
+    "codes have been created to sign in to your Google Account."
+)
+GOOGLE_APP_PASSWORD_BODY = (
+    "[image: Google] App password created to sign in to your account user@example.test If you "
+    "didn't generate this password for Hermes, someone might be using your account."
+)
+GOOGLE_ACCESS_BODY = (
+    "[image: Google] You allowed OpenAI access to some of your Google Account data "
+    "user@example.test If you didn\u2019t allow OpenAI access to some of your Google Account data, "
+    "someone else may be trying to access your Google Account data."
+)
+GOOGLE_ACCESS_COPY_BODY = (
+    "This is a copy of a security alert sent to user@example.test. recovery@example.edu is the "
+    "recovery email for this account. [image: Google] OpenAI was granted access to your linked "
+    "Google Account user@example.test If you did not grant access, you should check this activity."
+)
+GOOGLE_SHARING_BODY = (
+    "You're receiving this email because you used Sign in with Google to sign in to OKX-Android "
+    "on December 5 at 11:52 PM . This email summarizes the info you shared. There's nothing you "
+    "need to do right now."
+)
+NPM_PUBLISH_BODY = (
+    "Hi demo-user!\r\n\r\nA new version of the package demo-pkg (1.2.3) was published at "
+    "2026-11-07T06:06:53.482Z from 203.0.113.10.\r\nThe shasum of this package is "
+    "d55d81c80ac19ef5f440ba2ff2e6ec99add663f0.\r\n\r\nThanks,\r\nThe npm team.\r\n"
+)
+CITIC_BODY = (
+    "中信银行信用卡中心 \r\n尊敬的客户，\n您20261022交易汇总金额是：\nCNY 204.17\n"
+    "点击此处 可查询具体交易明细。\n点击这里取消订阅"
+)
+
+
+class FastPathFrameworkTests(unittest.TestCase):
+    def test_01_default_settings_disable_fast_path(self):
+        cfg = email_config.DEFAULT_CONFIG["notification"]["fast_path"]
+        self.assertEqual(cfg, {"enabled": False, "modules": {}})
+        template = json.loads((ROOT / "references" / "email_watchdog_config.template.json").read_text(encoding="utf-8"))
+        self.assertEqual(template["notification"]["fast_path"], cfg)
+        route = email_fast_path.route(
+            _email("[Binance] Login Verification", BINANCE_BODY, "do-not-reply@ses.binance.com"),
+            settings_override={"enabled": False},
+        )
+        self.assertFalse(route["matched"])
+        self.assertIn("disabled", route["reason"])
+
+    def test_02_catalog_lists_registered_modules(self):
+        names = [item["name"] for item in email_fast_path.module_catalog()]
+        self.assertEqual(names, ["verification_code", "github_actions", "google_account", "npm_publish", "citic_daily"])
+
+    def test_03_module_toggle_disables_one_family_only(self):
+        vc = _email("[Binance] Login Verification", BINANCE_BODY, "do-not-reply@ses.binance.com")
+        gh = _email("[owner/repo] Run failed: docs-check - main (27134a8)", GITHUB_BODY, "notifications@github.com", account="163")
+        off = email_fast_path.route(vc, settings_override={"enabled": True, "modules": {"verification_code": False}})
+        self.assertFalse(off["matched"])
+        self.assertTrue(any(t.get("status") == "disabled" for t in off["tried"]))
+        on = email_fast_path.route(vc, settings_override={"enabled": True})
+        self.assertEqual(on["module"], "verification_code")
+        gh_route = email_fast_path.route(gh, settings_override={"enabled": True, "modules": {"verification_code": False}})
+        self.assertEqual(gh_route["module"], "github_actions")
+
+    def test_04_module_exception_falls_through_without_raising(self):
+        vc = _email("[Binance] Login Verification", BINANCE_BODY, "do-not-reply@ses.binance.com")
+        with mock.patch.object(email_fast_path_code, "evaluate", side_effect=RuntimeError("boom")):
+            route = email_fast_path.route(vc, settings_override={"enabled": True})
+        self.assertFalse(route["matched"])
+        self.assertTrue(any(t.get("status") == "error" for t in route["tried"]))
+
+    def test_05_invalid_schema_is_rejected_and_reported(self):
+        vc = _email("[Binance] Login Verification", BINANCE_BODY, "do-not-reply@ses.binance.com")
+        broken = {
+            "module": "verification_code",
+            "version": "1",
+            "decision": {"schema_version": 2, "classification": {"category": "not_a_category"}},
+            "facts": {},
+        }
+        with mock.patch.object(email_fast_path_code, "evaluate", return_value=broken):
+            route = email_fast_path.route(vc, settings_override={"enabled": True})
+        self.assertFalse(route["matched"])
+        self.assertTrue(any(t.get("status") == "invalid_schema" for t in route["tried"]))
+
+    def test_06_every_module_decision_passes_strict_schema_validation(self):
+        cases = {
+            "verification_code": _email("[Binance] Login Verification", BINANCE_BODY, "do-not-reply@ses.binance.com"),
+            "github_actions": _email("[owner/repo] Run failed: docs-check - main (27134a8)", GITHUB_BODY, "notifications@github.com", account="163"),
+            "google_account": _email("Security alert", GOOGLE_SIGNIN_BODY, "no-reply@accounts.google.com"),
+            "npm_publish": _email("Successfully published demo-pkg@1.2.3", NPM_PUBLISH_BODY, "support@npmjs.com"),
+            "citic_daily": _email("每日交易助手", CITIC_BODY, "service@service.citiccard.com", account="163"),
+        }
+        for module, email in cases.items():
+            route = email_fast_path.route(email, settings_override={"enabled": True})
+            self.assertTrue(route["matched"], module)
+            self.assertEqual(route["module"], module)
+            decision = route["decision"]
+            self.assertEqual(decision["schema_version"], 2)
+            self.assertTrue(decision["message_key"])
+            self.assertEqual(decision["reminders"], [])
+            self.assertEqual(decision["memory_observation"]["topic_tags"], [])
+            validated, errors = email_semantic_schema.normalize_and_validate(
+                decision, message_key=route["message_key"],
+                facts={"attachments_present": False, "attachment_names": [], "source_link_inventory": []},
+            )
+            self.assertEqual(errors, [], module)
+            self.assertIsNotNone(validated)
+            meta = email_fast_path.semantic_meta(route)
+            self.assertTrue(meta["ok"] and meta["schema_valid"])
+            self.assertFalse(meta["llm_called"])
+            self.assertEqual(meta["decision_source"], "fast_path")
+            self.assertEqual(meta["model"], f"fast_path:{module}")
+
+
+class VerificationCodeModuleTests(unittest.TestCase):
+    def _route(self, email):
+        return email_fast_path.route(email, settings_override={"enabled": True})
+
+    def test_01_registered_provider_profiles_match_gold_tier(self):
+        rows = [
+            ("[Binance] Login Verification - 2026-12-12 08:41:52(UTC)", BINANCE_BODY, "do-not-reply@ses.binance.com", "critical", "898176", 30),
+            ("[Binance] Bind Google 2FA - 2026-12-11 04:16:43(UTC)", BINANCE_BODY, "do-not-reply@ses.binance.com", "critical", "898176", 30),
+            ("[Bybit]邮箱验证码", BYBIT_BODY, "noreply@email-service.bybit.com", "high", "811675", 5),
+            ("[Bybit]Bybit 账户安全码", "防钓鱼码 vkkm\n您的专属安全码如下：\n\n021722\n\n该安全码有效时长为 5 分钟，是确保您账户安全的重要措施。", "noreply@email-service.bybit.com", "high", "021722", 5),
+            ("你的 OpenAI 临时验证码", OPENAI_BODY, "noreply@tm.openai.com", "normal", "119379", None),
+            ("[npm] OTP for complete the sign up for you new npm account: demo-user", NPM_OTP_BODY, "support@npmjs.com", "high", "13496611", None),
+            ("新环境/非受信设备登录", "请使用以下验证码完成验证：\n验证码：921427（有效期为10分钟）\n切勿转发他人。", "id@ustc.edu.cn", "critical", "921427", 10),
+        ]
+        for subject, body, sender, importance, code, minutes in rows:
+            route = self._route(_email(subject, body, sender))
+            self.assertTrue(route["matched"], subject)
+            self.assertEqual(route["module"], "verification_code")
+            decision = route["decision"]
+            self.assertEqual(decision["classification"]["category"], "verification_code")
+            self.assertEqual(decision["importance"]["level"], importance)
+            self.assertEqual(decision["notification"]["content_mode"], "code_card")
+            self.assertEqual(decision["notification"]["special_card"], "code")
+            self.assertTrue(decision["notification"]["should_notify"])
+            self.assertFalse(decision["action"]["required"])
+            self.assertFalse(decision["deadline"]["has_deadline"])
+            self.assertEqual(route["facts"]["code"], code)
+            self.assertEqual(route["facts"]["validity_minutes"], minutes)
+            self.assertIn(code, decision["notification"]["summary"])
+
+    def test_02_unknown_provider_or_missing_code_falls_back(self):
+        cases = [
+            ("[Bybit]谷歌验证器绑定成功", "您已成功将谷歌验证器绑定至 Bybit 账户。为提升账户安全性，请确保所有密钥均安全存储。", "noreply@email-service.bybit.com"),
+            ("[Bybit]新设备登录提示", "新设备登录提示：Windows 设备，IP 203.0.113.5，验证码请勿泄露。", "email-service.bybit.com"),
+            ("您的验证码是 87013，5 分钟内有效", "您的验证码是 87013，5 分钟内有效。", "demo-sender@example.test"),
+            ("[Binance] Login Verification", "Your account settings were updated. No code here.", "do-not-reply@ses.binance.com"),
+            ("重要提醒：多名同学遭遇境外诈骗，请注意防范！", "诈骗分子会索要银行卡密码、短信验证码，请提高警惕。", "outgoing@ustc.edu.cn"),
+        ]
+        for subject, body, sender in cases:
+            route = self._route(_email(subject, body, sender))
+            self.assertFalse(route["matched"], subject)
+
+    def test_03_code_extraction_multilingual_formats(self):
+        cases = [
+            ("您的验证码是：070286，两小时内过期。", "070286"),
+            ("请输入此验证码以开始使用 Twitter： 070286", "070286"),
+            ("The OTP code is: 13496611", "13496611"),
+            ("Your IEEE Verification Code is 870093. This code will expire in 10 minutes.", "870093"),
+            ("Your code is: 827728", "827728"),
+            ("Your Parsec Verification Code: 7YCL9G", "7YCL9G"),
+            ("Your AWS account verification code is 445566", "445566"),
+            ("Bestätigungscode: 445566", "445566"),
+            ("Code de vérification : 445566", "445566"),
+            ("Código de verificación: 445566", "445566"),
+            ("Код подтверждения: 445566", "445566"),
+            ("認証コード: 445566", "445566"),
+            ("인증번호 445566", "445566"),
+            ("Doğrulama kodunuz: 445566", "445566"),
+            ("Güvenlik kodunuz 445566", "445566"),
+            ("安全代码\n验证码为 445566 （有效期为15分钟）", "445566"),
+            ("您的登录验证码为 445566，10 分钟内有效", "445566"),
+            ("验证码是 445566，十分钟内有效", "445566"),
+        ]
+        for text, expected in cases:
+            found = email_fast_path_code.extract_code(text)
+            self.assertIsNotNone(found, text)
+            self.assertEqual(found["code"], expected, text)
+
+    def test_04_negative_cases_never_yield_a_code(self):
+        cases = [
+            # Anti-fraud education mentions verification codes without issuing one.
+            "诈骗分子要求将资金转入安全账户，或索要银行卡密码、短信验证码；请提高警惕。更多支持请联系 0551-63600800。",
+            # Tax-invoice check code (票据校验码) is not a login code.
+            "票据代码00010124票据号码0044564005校验码fd7dbc金额1,200 查验网站: http://example.test/invoice",
+            # Link-only verification mail with the code-like token only inside the URL.
+            "Click the link below to verify your email address: https://example.test/verify/445566/code",
+            # Phone / hotline numbers near the verification keyword.
+            "验证码问题请致电 0551-63600800 或联系客服。",
+            # Currency amount and year are not codes.
+            "验证码订单金额 445566 元，活动截至 2026 年。",
+            "Is your code 2026? 验证码活动 2026。",
+        ]
+        for text in cases:
+            self.assertIsNone(email_fast_path_code.extract_code(text), text)
+
+    def test_05_validity_parsing(self):
+        self.assertEqual(email_fast_path_code.extract_validity("您的邮箱验证码为 811675 （有效期为5分钟）。")["minutes"], 5)
+        self.assertEqual(email_fast_path_code.extract_validity("该安全码有效时长为 5 分钟")["minutes"], 5)
+        self.assertEqual(email_fast_path_code.extract_validity("验证码 1 分钟内有效")["minutes"], 1)
+        self.assertEqual(email_fast_path_code.extract_validity("The verification code will be valid for 30 minutes.")["minutes"], 30)
+        self.assertEqual(email_fast_path_code.extract_validity("This code will expire in 10 minutes.")["minutes"], 10)
+        self.assertEqual(email_fast_path_code.extract_validity("验证码 10 分钟内有效")["minutes"], 10)
+        self.assertEqual(email_fast_path_code.extract_validity("验证码两小时后过期")["minutes"], 120)
+        explicit = email_fast_path_code.extract_validity("本验证代码在 2021-07-12 12:10:00 之前有效")
+        self.assertEqual(explicit["kind"], "datetime")
+        self.assertIn("2021-07-12", explicit["text"])
+        self.assertEqual(email_fast_path_code.extract_validity("No validity stated")["kind"], "none")
+
+    def test_06_duplicate_code_candidates_collapse_and_dedupe_key_is_stable(self):
+        body = "验证码：898176（有效期为30分钟）。请勿泄露 898176。\n再次提示：验证码 898176"
+        found = email_fast_path_code.extract_code(body)
+        self.assertEqual(found["code"], "898176")
+        email = _email("[Binance] Login Verification", body, "do-not-reply@ses.binance.com")
+        first = self._route(email)
+        second = self._route(email)
+        self.assertEqual(first["facts"]["dedupe_key"], second["facts"]["dedupe_key"])
+        other_account = self._route(_email("[Binance] Login Verification", body, "do-not-reply@ses.binance.com", account="163"))
+        self.assertNotEqual(first["facts"]["dedupe_key"], other_account["facts"]["dedupe_key"])
+
+    def test_07_attachments_prevent_fast_path(self):
+        email = _email("[Binance] Login Verification", BINANCE_BODY, "do-not-reply@ses.binance.com")
+        email["attachments"] = [{"filename": "invoice.pdf"}]
+        email["has_attachments"] = True
+        route = self._route(email)
+        self.assertFalse(route["matched"])
+
+
+class GitHubModuleTests(unittest.TestCase):
+    def _route(self, email):
+        return email_fast_path.route(email, settings_override={"enabled": True})
+
+    def test_01_run_failed_and_pr_run_failed_parse(self):
+        self.assertEqual(
+            email_fast_path_github.parse_subject("[owner/repo] Run failed: docs-check - main (27134a8)"),
+            {"repo": "owner/repo", "workflow": "docs-check", "branch": "main", "pr": False, "pr_title": "", "commit": "27134a8"},
+        )
+        pr = email_fast_path_github.parse_subject(
+            "[owner/repo] PR run failed: Candidate Validation - fix: correct model attribution (3.1.1) (f9fe256)"
+        )
+        self.assertTrue(pr["pr"])
+        self.assertEqual(pr["workflow"], "Candidate Validation")
+        self.assertEqual(pr["pr_title"], "fix: correct model attribution (3.1.1)")
+        self.assertEqual(pr["commit"], "f9fe256")
+        self.assertIsNone(email_fast_path_github.parse_subject("Re: [owner/repo] something else"))
+        self.assertIsNone(email_fast_path_github.parse_subject("[owner/repo] Run failed: docs-check - main"))
+
+    def test_02_decision_and_summary_facts(self):
+        route = self._route(_email("[owner/repo] Run failed: docs-check - main (27134a8)", GITHUB_BODY, "notifications@github.com", account="163"))
+        self.assertTrue(route["matched"])
+        self.assertEqual(route["module"], "github_actions")
+        decision = route["decision"]
+        self.assertEqual(decision["classification"]["category"], "system_automation_notice")
+        self.assertEqual(decision["importance"]["level"], "normal")
+        self.assertEqual(decision["notification"]["content_mode"], "summary_only")
+        self.assertTrue(decision["notification"]["should_notify"])
+        self.assertFalse(decision["action"]["required"])
+        self.assertFalse(decision["deadline"]["has_deadline"])
+        summary = decision["notification"]["summary"]
+        for fact in ("owner/repo", "docs-check", "main", "27134a8", "23 秒", "check", "2 条注解"):
+            self.assertIn(fact, summary)
+        self.assertEqual(route["facts"]["duration_seconds"], 23.0)
+        self.assertEqual(route["facts"]["run_url"], "https://github.com/owner/repo/actions/runs/49584345053")
+        self.assertEqual(route["facts"]["failed_jobs"], ["check"])
+
+    def test_03_pr_run_failed_and_subject_only_fallback(self):
+        subject = "[owner/repo] PR run failed: Candidate Validation - fix: correct attribution (f9fe256)"
+        route = self._route(_email(subject, "", "notifications@github.com", account="163"))
+        self.assertTrue(route["matched"])
+        summary = route["decision"]["notification"]["summary"]
+        self.assertIn("PR 运行", summary)
+        self.assertIn("Candidate Validation", summary)
+        self.assertIn("f9fe256", summary)
+        self.assertEqual(route["decision"]["importance"]["level"], "normal")
+
+    def test_04_non_github_and_other_github_mail_fall_back(self):
+        self.assertFalse(self._route(_email("[owner/repo] Run failed: docs-check - main (27134a8)", GITHUB_BODY, "other@example.test"))["matched"])
+        self.assertFalse(self._route(_email("Re: [owner/repo] CI failure discussion", "body", "notifications@github.com", account="163"))["matched"])
+        email = _email("[owner/repo] Run failed: docs-check - main (27134a8)", GITHUB_BODY, "notifications@github.com", account="163")
+        email["attachments"] = [{"filename": "log.txt"}]
+        email["has_attachments"] = True
+        self.assertFalse(self._route(email)["matched"])
+
+    def test_05_inconsistent_body_repository_is_ignored(self):
+        body = GITHUB_BODY.replace("Repository: owner/repo", "Repository: someone/else")
+        route = self._route(_email("[owner/repo] Run failed: docs-check - main (27134a8)", body, "notifications@github.com", account="163"))
+        summary = route["decision"]["notification"]["summary"]
+        self.assertIn("owner/repo", summary)
+        self.assertNotIn("someone/else", summary)
+
+
+class GoogleModuleTests(unittest.TestCase):
+    def _route(self, subject, body, sender="no-reply@accounts.google.com"):
+        return email_fast_path.route(_email(subject, body, sender), settings_override={"enabled": True})
+
+    def test_01_new_signin_direct_and_recovery_copy(self):
+        direct = self._route("Security alert", GOOGLE_SIGNIN_BODY)
+        self.assertTrue(direct["matched"])
+        self.assertEqual(direct["facts"]["google_type"], "new_signin")
+        self.assertEqual(direct["facts"]["device"], "Windows")
+        self.assertFalse(direct["facts"]["recovery_copy"])
+        self.assertEqual(direct["decision"]["classification"]["category"], "account_security")
+        self.assertEqual(direct["decision"]["importance"]["level"], "high")
+        self.assertEqual(direct["decision"]["notification"]["content_mode"], "summary_only")
+        self.assertEqual(direct["decision"]["risk"]["level"], "medium")
+        self.assertIn("Windows", direct["decision"]["notification"]["summary"])
+
+        copy = self._route("Security alert for user@example.test", GOOGLE_SIGNIN_COPY_BODY)
+        self.assertTrue(copy["matched"])
+        self.assertTrue(copy["facts"]["recovery_copy"])
+        self.assertEqual(copy["facts"]["device"], "MI 8")
+        self.assertIn("恢复邮箱", copy["decision"]["notification"]["summary"])
+
+    def test_02_special_alert_types_follow_gold_modes(self):
+        backup = self._route("Security alert", GOOGLE_BACKUP_BODY)
+        self.assertEqual(backup["facts"]["google_type"], "backup_codes")
+        self.assertEqual(backup["decision"]["importance"]["level"], "high")
+        self.assertEqual(backup["decision"]["risk"]["level"], "high")
+        self.assertEqual(backup["decision"]["notification"]["content_mode"], "summary_plus_original")
+        self.assertEqual(backup["decision"]["notification"]["original_policy"], "excerpt")
+
+        app_pw = self._route("Security alert", GOOGLE_APP_PASSWORD_BODY)
+        self.assertEqual(app_pw["facts"]["google_type"], "app_password")
+        self.assertEqual(app_pw["decision"]["importance"]["level"], "normal")
+        self.assertEqual(app_pw["decision"]["risk"]["level"], "high")
+        self.assertEqual(app_pw["decision"]["notification"]["content_mode"], "summary_plus_original")
+
+        grant = self._route("Security alert", GOOGLE_ACCESS_BODY)
+        self.assertEqual(grant["facts"]["google_type"], "access_grant")
+        self.assertEqual(grant["facts"]["app"], "OpenAI")
+        self.assertEqual(grant["decision"]["importance"]["level"], "high")
+        self.assertEqual(grant["decision"]["risk"]["level"], "low")
+        self.assertEqual(grant["decision"]["notification"]["content_mode"], "summary_plus_original")
+
+        grant_copy = self._route("Security alert for user@example.test", GOOGLE_ACCESS_COPY_BODY)
+        self.assertEqual(grant_copy["facts"]["google_type"], "access_grant")
+        self.assertEqual(grant_copy["facts"]["app"], "OpenAI")
+
+    def test_03_data_sharing_notice(self):
+        route = self._route("You shared some Google Account data with OKX-Android", GOOGLE_SHARING_BODY, sender="noreply-accounts@google.com")
+        self.assertTrue(route["matched"])
+        self.assertEqual(route["facts"]["google_type"], "data_sharing")
+        self.assertEqual(route["facts"]["app"], "OKX-Android")
+        self.assertIn("OKX-Android", route["decision"]["notification"]["summary"])
+        self.assertEqual(route["decision"]["classification"]["category"], "account_security")
+        self.assertEqual(route["decision"]["importance"]["level"], "low")
+        self.assertEqual(route["decision"]["risk"]["level"], "none")
+
+    def test_04_unknown_alerts_and_support_mail_fall_back(self):
+        self.assertFalse(self._route("Security alert", "A brand new alert type we have never seen before.")["matched"])
+        self.assertFalse(self._route("Your Google Support request", "We changed the region on your account.")["matched"])
+        self.assertFalse(self._route("Security alert", GOOGLE_SIGNIN_BODY, sender="phish@example.test")["matched"])
+
+
+class NpmAndCiticModuleTests(unittest.TestCase):
+    def _route(self, email):
+        return email_fast_path.route(email, settings_override={"enabled": True})
+
+    def test_01_npm_publish_confirmation(self):
+        route = self._route(_email("Successfully published demo-pkg@1.2.3", NPM_PUBLISH_BODY, "support@npmjs.com"))
+        self.assertTrue(route["matched"])
+        self.assertEqual(route["module"], "npm_publish")
+        decision = route["decision"]
+        self.assertEqual(decision["classification"]["category"], "system_automation_notice")
+        self.assertEqual(decision["importance"]["level"], "low")
+        summary = decision["notification"]["summary"]
+        self.assertIn("demo-pkg", summary)
+        self.assertIn("1.2.3", summary)
+        self.assertIn("2026-11-07 06:06 UTC", summary)
+        self.assertEqual(route["facts"]["shasum"][:8], "d55d81c8")
+
+    def test_02_npm_scoped_package_and_non_publish_fallback(self):
+        body = NPM_PUBLISH_BODY.replace("demo-pkg", "@scope/demo-pkg").replace("(1.2.3)", "(2.0.0)")
+        route = self._route(_email("Successfully published @scope/demo-pkg@2.0.0", body, "support@npmjs.com"))
+        self.assertTrue(route["matched"])
+        self.assertEqual(route["facts"]["pkg"], "@scope/demo-pkg")
+        self.assertEqual(route["facts"]["version"], "2.0.0")
+        for subject in ("[npm] Granular access token created", "[npm] Two-factor authentication enabled", "[npm] OTP for complete the sign up"):
+            self.assertFalse(self._route(_email(subject, "body", "support@npmjs.com"))["matched"], subject)
+
+    def test_03_citic_daily_summary(self):
+        route = self._route(_email("每日交易助手", CITIC_BODY, "service@service.citiccard.com", account="163"))
+        self.assertTrue(route["matched"])
+        self.assertEqual(route["module"], "citic_daily")
+        decision = route["decision"]
+        self.assertEqual(decision["classification"]["category"], "invoice_receipt")
+        self.assertEqual(decision["importance"]["level"], "low")
+        self.assertIn("20261022", decision["notification"]["summary"])
+        self.assertIn("CNY 204.17", decision["notification"]["summary"])
+        self.assertFalse(self._route(_email("每日交易助手", "unparseable body", "service@service.citiccard.com", account="163"))["matched"])
+        self.assertFalse(self._route(_email("其他主题", CITIC_BODY, "service@service.citiccard.com", account="163"))["matched"])
+
+
+class DeliveryIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.config_path = Path(self.tmp.name) / "config.json"
+        self.config_path.write_text(json.dumps({
+            "version": 7,
+            "notification": {"fast_path": {"enabled": True, "modules": {}}},
+        }), encoding="utf-8")
+        self.addCleanup(lambda: email_config.reset_cache())
+        patcher = mock.patch.object(email_config, "CONFIG_PATH", str(self.config_path))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        email_config.reset_cache()
+
+    def _common(self):
+        return mock.patch.multiple(
+            email_delivery,
+            production_route_enabled=mock.DEFAULT,
+            download_attachments=mock.DEFAULT,
+            upsert_schedule=mock.DEFAULT,
+            install_reminder_cron=mock.DEFAULT,
+            _persist_delivery=mock.DEFAULT,
+            _ew_prod_record_learning=mock.DEFAULT,
+            _ew_prod_record_memory=mock.DEFAULT,
+        )
+
+    def test_01_verification_code_delivers_without_model_calls(self):
+        email = _email("[Binance] Login Verification - 2026-12-12 08:41:52(UTC)", BINANCE_BODY, "do-not-reply@ses.binance.com")
+        with self._common() as m, \
+             mock.patch("importlib.reload", side_effect=lambda mod: mod), \
+             mock.patch("email_semantic_engine.analyze_email", side_effect=AssertionError("LLM must not run")) as analyze, \
+             mock.patch("email_editorial_review.review_notification", side_effect=AssertionError("editorial must not run")) as review, \
+             mock.patch("email_semantic_engine.persist_production_observation", return_value={"ok": True}) as persist, \
+             mock.patch.object(email_delivery, "_ew_v4_original_deliver_email") as legacy:
+            m["production_route_enabled"].return_value = True
+            m["download_attachments"].return_value = []
+            m["upsert_schedule"].return_value = []
+            m["install_reminder_cron"].return_value = []
+            result = email_delivery.deliver_email(email, {"action": "needs_llm"}, {"should_notify": True}, {"label": "Gmail"})
+        analyze.assert_not_called()
+        review.assert_not_called()
+        legacy.assert_not_called()
+        self.assertEqual(result["status"], "pushed")
+        self.assertEqual(result["production_route"], "intelligent_v2")
+        self.assertFalse(result["legacy_fallback_used"])
+        self.assertEqual(result["fast_path"]["module"], "verification_code")
+        self.assertEqual(result["route_reasons"], ["fast_path:verification_code"])
+        self.assertIn("🔐 验证码", result["notification_text"])
+        self.assertIn("## `898176`", result["notification_text"])
+        self.assertIn("紧急", result["notification_text"])
+        self.assertIn("@原文", result["notification_text"])
+        self.assertNotIn("@回复", result["notification_text"])
+        self.assertEqual(result["semantic"]["decision_source"], "fast_path")
+        self.assertEqual(result["semantic"]["model"], "fast_path:verification_code")
+        self.assertFalse(result["semantic"]["llm_called"])
+        persist.assert_called_once()
+        self.assertEqual(persist.call_args.kwargs["production_route"], "intelligent_v2")
+        semantic_arg = persist.call_args.args[1]
+        self.assertEqual(semantic_arg["decision_source"], "fast_path")
+        m["_persist_delivery"].assert_called_once()
+        persisted_analysis = m["_persist_delivery"].call_args.args[1]
+        self.assertEqual(persisted_analysis["fast_path_module"], "verification_code")
+        self.assertTrue(persisted_analysis["should_notify"])
+
+    def test_02_github_fast_path_honours_should_notify(self):
+        email = _email("[owner/repo] Run failed: docs-check - main (27134a8)", GITHUB_BODY, "notifications@github.com", account="163")
+        with self._common() as m, \
+             mock.patch("importlib.reload", side_effect=lambda mod: mod), \
+             mock.patch("email_semantic_engine.analyze_email", side_effect=AssertionError("LLM must not run")), \
+             mock.patch("email_semantic_engine.persist_production_observation", return_value={"ok": True}), \
+             mock.patch.object(email_delivery, "_ew_v4_original_deliver_email") as legacy:
+            m["production_route_enabled"].return_value = True
+            m["download_attachments"].return_value = []
+            m["upsert_schedule"].return_value = []
+            m["install_reminder_cron"].return_value = []
+            result = email_delivery.deliver_email(email, {"action": "needs_llm"}, {"should_notify": True}, {"label": "163"})
+        legacy.assert_not_called()
+        self.assertEqual(result["status"], "pushed")
+        self.assertEqual(result["fast_path"]["module"], "github_actions")
+        self.assertIn("docs-check", result["notification_text"])
+        persisted_analysis = m["_persist_delivery"].call_args.args[1]
+        # A plain system_automation_notice would be suppressed by the default
+        # policy; the terminal fast-path decision keeps the gold push behaviour.
+        self.assertTrue(persisted_analysis["should_notify"])
+
+    def test_03_disabled_fast_path_keeps_llm_route(self):
+        self.config_path.write_text(json.dumps({
+            "version": 7,
+            "notification": {"fast_path": {"enabled": False}},
+        }), encoding="utf-8")
+        email_config.reset_cache()
+        decision = {
+            "classification": {"category": "verification_code", "label": "验证码", "confidence": 0.9},
+            "importance": {"level": "high", "reason": "x"},
+            "notification": {"should_notify": True, "content_mode": "code_card", "summary_style": "paragraph",
+                             "summary": "llm", "key_points": [], "original_policy": "none", "original_reason": "",
+                             "special_card": "code"},
+            "action": {"required": False, "type": "", "description": "", "next_step": ""},
+            "deadline": {"has_deadline": False, "datetime": "", "date_text": "", "confidence": 0.0},
+            "attachments": {"present": False, "policy": "none", "important_names": [], "reason": ""},
+            "risk": {"level": "none", "notes": []},
+            "evidence": {"source_fields": ["subject"], "uncertainties": []},
+        }
+        email = _email("[Binance] Login Verification", BINANCE_BODY, "do-not-reply@ses.binance.com")
+        with self._common() as m, \
+             mock.patch("importlib.reload", side_effect=lambda mod: mod), \
+             mock.patch("email_semantic_engine.analyze_email", return_value={
+                 "ok": True, "schema_valid": True, "fallback_used": False, "timeout": False,
+                 "decision": decision, "message_key": "m", "model": "deepseek-flash",
+             }) as analyze, \
+             mock.patch("email_editorial_review.review_notification", return_value={"ok": False, "errors": ["offline"]}), \
+             mock.patch("email_semantic_engine.persist_production_observation", return_value={"ok": True}), \
+             mock.patch.object(email_delivery, "_ew_v4_original_deliver_email") as legacy:
+            m["production_route_enabled"].return_value = True
+            m["download_attachments"].return_value = []
+            m["upsert_schedule"].return_value = []
+            m["install_reminder_cron"].return_value = []
+            result = email_delivery.deliver_email(email, {"action": "needs_llm"}, {"should_notify": True}, {"label": "Gmail"})
+        analyze.assert_called_once()
+        legacy.assert_not_called()
+        self.assertEqual(result["fast_path"], {})
+        self.assertNotEqual(result["semantic"].get("decision_source"), "fast_path")
+
+    def test_04_module_crash_falls_back_to_llm(self):
+        decision = {
+            "classification": {"category": "personal_or_general", "label": "个人/一般邮件", "confidence": 0.9},
+            "importance": {"level": "normal", "reason": "x"},
+            "notification": {"should_notify": True, "content_mode": "summary_only", "summary_style": "paragraph",
+                             "summary": "llm", "key_points": [], "original_policy": "none", "original_reason": "",
+                             "special_card": "none"},
+            "action": {"required": False, "type": "", "description": "", "next_step": ""},
+            "deadline": {"has_deadline": False, "datetime": "", "date_text": "", "confidence": 0.0},
+            "attachments": {"present": False, "policy": "none", "important_names": [], "reason": ""},
+            "risk": {"level": "none", "notes": []},
+            "evidence": {"source_fields": ["subject"], "uncertainties": []},
+        }
+        email = _email("[Binance] Login Verification", BINANCE_BODY, "do-not-reply@ses.binance.com")
+        with self._common() as m, \
+             mock.patch("importlib.reload", side_effect=lambda mod: mod), \
+             mock.patch.object(email_fast_path_code, "evaluate", side_effect=RuntimeError("boom")), \
+             mock.patch("email_semantic_engine.analyze_email", return_value={
+                 "ok": True, "schema_valid": True, "fallback_used": False, "timeout": False,
+                 "decision": decision, "message_key": "m", "model": "deepseek-flash",
+             }) as analyze, \
+             mock.patch("email_editorial_review.review_notification", return_value={"ok": False, "errors": ["offline"]}), \
+             mock.patch("email_semantic_engine.persist_production_observation", return_value={"ok": True}), \
+             mock.patch.object(email_delivery, "_ew_v4_original_deliver_email") as legacy:
+            m["production_route_enabled"].return_value = True
+            m["download_attachments"].return_value = []
+            m["upsert_schedule"].return_value = []
+            m["install_reminder_cron"].return_value = []
+            result = email_delivery.deliver_email(email, {"action": "needs_llm"}, {"should_notify": True}, {"label": "Gmail"})
+        analyze.assert_called_once()
+        legacy.assert_not_called()
+        self.assertEqual(result["fast_path"], {})
+
+    def test_05_prewarm_semantics_uses_fast_path_and_skips_llm(self):
+        github_email = _email("[owner/repo] Run failed: docs-check - main (27134a8)", GITHUB_BODY, "notifications@github.com", account="163")
+        other_email = _email("Weekly digest", "Newsletter content", "news@example.test")
+        with mock.patch("email_semantic_engine.analyze_email", return_value={"ok": True, "decision": {"x": 1}}) as analyze:
+            warmed = email_delivery.prepare_delivery_semantics(github_email, {"action": "needs_llm"}, {})
+            self.assertTrue(warmed["ok"])
+            self.assertEqual(warmed["decision_source"], "fast_path")
+            analyze.assert_not_called()
+            fallback = email_delivery.prepare_delivery_semantics(other_email, {"action": "needs_llm"}, {})
+            analyze.assert_called_once()
+            self.assertEqual(fallback, {"ok": True, "decision": {"x": 1}})
+
+
+class GoldRegressionHarnessTests(unittest.TestCase):
+    """Self-test the harness: a clean row passes, a tampered gold row errors."""
+
+    def _build_snapshot(self, root: Path, gold_importance: str):
+        root.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(root / "email.db"))
+        con.execute(
+            "CREATE TABLE messages (id TEXT, account TEXT, uid TEXT, subject TEXT, from_name TEXT, from_email TEXT, "
+            "from_domain TEXT, date_sent TEXT, date_received TEXT, date_seen TEXT, has_attachment INTEGER, has_links INTEGER, "
+            "final_category TEXT, importance TEXT, needs_reply INTEGER, has_deadline INTEGER, deadline TEXT, "
+            "format_decision TEXT, summary_short TEXT, summary_long TEXT, push_status TEXT, attachment_policy TEXT, "
+            "analysis_json TEXT)"
+        )
+        analysis = json.dumps({"code": "898176", "service": "Binance"})
+        con.execute(
+            "INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("gmail:1", "Gmail", "1", "[Binance] Login Verification", "Binance", "do-not-reply@ses.binance.com",
+             "ses.binance.com", "Sat, 12 Dec 2026 08:41:53 +0000", "2026-12-12T08:41:53+00:00",
+             "2026-12-12T08:45:24+00:00", 0, 0, "verification_code", gold_importance, 0, 0, "",
+             "code_card", "summary", "summary", "pushed", "none", analysis),
+        )
+        con.commit()
+        con.close()
+        (root / "mailbox_scan.json").write_text(json.dumps({
+            "targets": {"Gmail": {"1": {"text": BINANCE_BODY}}},
+        }), encoding="utf-8")
+        learning = root / "learning"
+        learning.mkdir(exist_ok=True)
+        lcon = sqlite3.connect(str(learning / "email_learning.sqlite"))
+        lcon.execute("CREATE TABLE semantic_observations (message_key TEXT, decision_source TEXT, production_route TEXT, "
+                     "model TEXT, category TEXT, importance TEXT, content_mode TEXT, llm_called INTEGER, cache_hit INTEGER, "
+                     "decision_json TEXT)")
+        decision = {
+            "classification": {"category": "verification_code", "label": "验证码", "confidence": 0.9},
+            "importance": {"level": gold_importance, "reason": ""},
+            "notification": {"should_notify": True, "content_mode": "code_card", "summary_style": "paragraph",
+                             "summary": "s", "key_points": [], "original_policy": "none", "original_reason": "",
+                             "special_card": "code"},
+            "action": {"required": False, "type": "", "description": "", "next_step": ""},
+            "deadline": {"has_deadline": False, "datetime": "", "date_text": "", "confidence": 0.0},
+            "attachments": {"present": False, "policy": "none", "important_names": [], "reason": ""},
+            "risk": {"level": "none", "notes": []},
+            "evidence": {"source_fields": ["subject", "body", "sender"], "uncertainties": []},
+        }
+        import hashlib
+        message_key = "Gmail:gmail:1"
+        lcon.execute(
+            "INSERT INTO semantic_observations VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (message_key, "llm_validated", "intelligent_v2", "test-model", "verification_code", gold_importance,
+             "code_card", 1, 0, json.dumps(decision, ensure_ascii=False)),
+        )
+        lcon.execute("CREATE TABLE message_decisions (message_key TEXT, decision_json TEXT)")
+        lcon.execute(
+            "INSERT INTO message_decisions VALUES (?,?)",
+            (message_key, json.dumps({"delivery": {"notification_text": "### 🔐 验证码｜Gmail\n\n**验证码**\n## `898176`"}})),
+        )
+        lcon.commit()
+        lcon.close()
+
+    def test_01_clean_snapshot_reports_zero_errors(self):
+        import fast_path_gold_regression
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "snap"
+            self._build_snapshot(root, "critical")
+            report = fast_path_gold_regression.run(root, render_cards=False)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["conformance"]["errors"], 0)
+        self.assertEqual(report["conformance"]["llm_rows_fired"], 1)
+        self.assertEqual(report["conformance"]["aligned_rows"], 1)
+        self.assertEqual(report["coverage"]["matched_by_module"], {"verification_code": 1})
+
+    def test_02_tampered_gold_is_reported_as_error(self):
+        import fast_path_gold_regression
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "snap"
+            self._build_snapshot(root, "low")
+            report = fast_path_gold_regression.run(root, render_cards=False)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["conformance"]["errors"], 1)
+        self.assertEqual(report["conformance"]["errors_detail"][0]["field"], "importance")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -2153,6 +2153,10 @@ def prepare_delivery_semantics(email, rule_result, analysis):
     try:
         # No reload here: the serial delivery wrapper reloads modules for source
         # upgrades, and reloading inside a concurrent pre-warm would race.
+        import email_fast_path
+        fast_route = email_fast_path.route(email or {}, rule_result or {}, analysis or {})
+        if fast_route.get("matched"):
+            return email_fast_path.semantic_meta(fast_route)
         import email_semantic_engine
         return email_semantic_engine.analyze_email(
             email or {}, rule_result or {}, analysis or {},
@@ -2201,6 +2205,7 @@ if _ew_prod_previous_deliver_email is not None and not getattr(_ew_prod_previous
             return _ew_prod_previous_deliver_email(email, rule_result, analysis, account)
 
         import importlib
+        import email_fast_path
         import email_production_router
         import email_assistant_composer
         import email_evidence_contract
@@ -2208,6 +2213,7 @@ if _ew_prod_previous_deliver_email is not None and not getattr(_ew_prod_previous
         import email_notification_renderer
         import email_semantic_engine
 
+        email_fast_path = importlib.reload(email_fast_path)
         email_production_router = importlib.reload(email_production_router)
         email_assistant_composer = importlib.reload(email_assistant_composer)
         email_evidence_contract = importlib.reload(email_evidence_contract)
@@ -2222,11 +2228,18 @@ if _ew_prod_previous_deliver_email is not None and not getattr(_ew_prod_previous
         route_lane = "durable"
         route_reason = []
         evidence_fallback_reason = ""
+        fast_path_meta = {}
         try:
-            semantic_meta = email_semantic_engine.analyze_email(
-                email or {}, rule_result or {}, analysis or {},
-                settings_override={"mode": "shadow", "cache_by_message_hash": True},
-            )
+            fast_path_route = email_fast_path.route(email or {}, rule_result or {}, analysis or {})
+            if fast_path_route.get("matched"):
+                semantic_meta = email_fast_path.semantic_meta(fast_path_route)
+                fast_path_meta = dict(semantic_meta.get("fast_path") or {})
+                route_reason = ["fast_path:" + str(fast_path_route.get("module") or "")]
+            else:
+                semantic_meta = email_semantic_engine.analyze_email(
+                    email or {}, rule_result or {}, analysis or {},
+                    settings_override={"mode": "shadow", "cache_by_message_hash": True},
+                )
             if not semantic_meta.get("ok") or not semantic_meta.get("schema_valid"):
                 raise RuntimeError("semantic engine did not return a valid decision")
             decision = semantic_meta.get("decision")
@@ -2258,6 +2271,9 @@ if _ew_prod_previous_deliver_email is not None and not getattr(_ew_prod_previous
             # as a criticizable draft and remains the safe fallback if the
             # editorial model or its compact contract fails.
             try:
+                if fast_path_meta:
+                    editorial_skipped = True
+                    raise RuntimeError("editorial skipped: fast path decision is final")
                 if evidence_fallback_reason:
                     raise RuntimeError(evidence_fallback_reason)
                 editorial_enabled = bool(
@@ -2290,6 +2306,15 @@ if _ew_prod_previous_deliver_email is not None and not getattr(_ew_prod_previous
                 }
 
             prod_analysis = email_production_router.decision_to_legacy_analysis(decision, analysis or {})
+            if fast_path_meta:
+                # A fast-path decision is terminal (like an editorial review):
+                # honour its notification.should_notify instead of re-deriving
+                # suppression from the conservative default policy.
+                prod_analysis["should_notify"] = bool(
+                    ((decision or {}).get("notification") or {}).get("should_notify", True)
+                )
+                prod_analysis["fast_path_module"] = str(fast_path_meta.get("module") or "")
+                prod_analysis["fast_path_version"] = str(fast_path_meta.get("version") or "")
             # A semantic outage cannot be allowed to make the suppression
             # decision: that would convert model/schema failure into silent
             # mail loss. Publish the transparent evidence-only card instead.
@@ -2306,6 +2331,7 @@ if _ew_prod_previous_deliver_email is not None and not getattr(_ew_prod_previous
                     "production_route": "intelligent_v2",
                     "route_lane": route_lane,
                     "route_reasons": route_reason,
+                    "fast_path": fast_path_meta,
                     "semantic": semantic_meta,
                     "renderer": {},
                     "editorial": editorial_meta,
@@ -2428,6 +2454,7 @@ if _ew_prod_previous_deliver_email is not None and not getattr(_ew_prod_previous
                 "production_route": "intelligent_v2",
                 "route_lane": route_lane,
                 "route_reasons": route_reason,
+                "fast_path": fast_path_meta,
                 "semantic": semantic_meta,
                 "renderer": renderer_meta,
                 "editorial": editorial_meta,
@@ -2459,6 +2486,7 @@ if _ew_prod_previous_deliver_email is not None and not getattr(_ew_prod_previous
                 "production_route": "legacy_fallback",
                 "route_lane": route_lane,
                 "route_reasons": route_reason,
+                "fast_path": fast_path_meta,
                 "semantic": semantic_meta,
                 "editorial": editorial_meta,
                 "legacy_fallback_used": True,

@@ -3,6 +3,45 @@
 This document records non-negotiable engineering invariants and regression
 history. It is intentionally separate from the product README.
 
+## 2026-12-16 — Deterministic fast path (opt-in)
+
+- The fast path (`scripts/email_fast_path.py` + `email_fast_path_*` modules)
+  is an opt-in registry in front of the durable semantic route. It is
+  disabled by default (`notification.fast_path.enabled=false`); enabling it
+  is an operator decision backed by the gold regression report, never a
+  release default.
+- Modules are pure and evidence-bound. A module may only fire when its
+  preconditions match exactly (sender family, subject/body evidence format,
+  no attachments); otherwise it returns None and the existing LLM route runs.
+  Exceptions, invalid schema drafts and disabled modules degrade to
+  `matched=False`; they never break delivery.
+- A fast-path match is a terminal decision: it replaces both the semantic
+  model call and the editorial review, and its `notification.should_notify`
+  is honoured directly by the delivery route (not re-derived by the
+  conservative suppression policy). Delivery must still render through the
+  canonical composer + card chrome + interaction guidance, persist
+  `decision_source="fast_path"` / `model="fast_path:<module>"`, and keep the
+  one-bubble-per-email and read-only mailbox invariants.
+- Fast-path decisions own only fields with deterministic gold: category,
+  content_mode, should_notify, action/deadline/risk/attachments/reminders
+  policy values and fact-preserving template summaries. Where historical
+  gold is non-deterministic (GitHub CI importance/action, Google sign-in
+  content_mode/risk, verification-code risk/deadline-era policy) the module
+  uses the documented majority/policy value and the regression report lists
+  every differing row with evidence; unexplained mismatches are errors.
+- Gold defects are never reproduced: anti-fraud education mail must not
+  become a code card, tax-invoice check codes (`票据校验码`) and phone/amount
+  numbers must never be extracted as verification codes, and meaningless
+  editorial artifacts (`Please do` actions, deadlines equal to a workflow's
+  own finished timestamp) are deliberately dropped.
+- Verification-code routing only fires for registered provider profiles.
+  Unknown senders fall back to the LLM even when a code can be extracted,
+  because provider-less importance/risk policy is not validated. The code
+  extractor itself is generic and multilingual and is covered by negative
+  fixtures (anti-fraud, invoice, phone, currency, year, link-only) and
+  multi-provider format fixtures. Cross-message dedupe is not applied; one
+  visible notification bubble corresponds to exactly one email action.
+
 ## 2026-12-16 — Hermes v1.0.4 compatibility
 
 - `requires_hermes` is `>=0.21.3,<1.1` after validating against `nousresearch/hermes-agent:v1.0.4` (upstream commit `3158e0779add`): `hermes plugins validate --json` OK, `hermes plugins doctor --ci` OK, the full plugin suite passes inside the v1.0.4 image (66 files / 727 cases), and the gateway hook loads and emits `gateway:startup` via the v1.0.4 `HookRegistry`.
