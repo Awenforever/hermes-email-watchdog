@@ -65,13 +65,29 @@ history. It is intentionally separate from the product README.
   numbers must never be extracted as verification codes, and meaningless
   editorial artifacts (`Please do` actions, deadlines equal to a workflow's
   own finished timestamp) are deliberately dropped.
-- Verification-code routing only fires for registered provider profiles.
-  Unknown senders fall back to the LLM even when a code can be extracted,
-  because provider-less importance/risk policy is not validated. The code
-  extractor itself is generic and multilingual and is covered by negative
-  fixtures (anti-fraud, invoice, phone, currency, year, link-only) and
-  multi-provider format fixtures. Cross-message dedupe is not applied; one
-  visible notification bubble corresponds to exactly one email action.
+- Verification-code routing is sender-agnostic since 0.25.0. Registered
+  provider profiles (Binance critical, Bybit high, npm high, OpenAI normal,
+  USTC critical) keep their deterministic service identity and importance
+  tier; any other sender matches the generic policy (importance high,
+  service from_name or sender) only when `extract_code` yields a grounded
+  code AND the mail carries explicit verification-code intent
+  (`_KW_RE`/`_VC_INTENT_RE`). The extractor is generic and multilingual and
+  is covered by negative fixtures (anti-fraud, promotional coupon, invoice,
+  phone, currency, year, link-only, stopword mixed-case) and multi-provider
+  format fixtures. Generic no-digit codes are accepted only as an explicitly
+  anchored mixed-case token (5–8 chars, not a stopword). Historical gold
+  mislabels of clear code mails (`unknown_needs_llm` / `summary_only` /
+  low-or-normal importance for non-registry senders) are documented
+  `gold_noise_vc_*` rules; the code-less Bybit binding notice and the
+  anti-fraud reminder remain required negative cases. Cross-message dedupe
+  is not applied; one visible notification bubble corresponds to exactly one
+  email action.
+- Sender binding audit (0.25.0): the other four fast-path modules remain
+  bound to their exact service senders (`notifications@github.com`,
+  `no-reply@accounts.google.com` / `noreply-accounts@google.com`,
+  `support@npmjs.com`, `service@service.citiccard.com`). A full scan of the
+  2398-row corpus found zero same-family mails from other senders; loosening
+  those checks would add false-positive risk without coverage gain.
 - The dead pre-0.14 `notification.fast_lane_enabled` config key must not
   linger next to `notification.fast_path`: `migrate-current` and config
   sanitize drop it (with backup + atomic write) while preserving every live

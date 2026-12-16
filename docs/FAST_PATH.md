@@ -122,7 +122,9 @@ Top sender families and the routing decision:
   284/287 `system_automation_notice` + `low`; CITIC daily statements are 14/14
   identical in every field; Google data-sharing notices are 9/9 identical;
   registered provider verification codes are 10/10 stable on
-  category/format/push/code/importance-tier.
+  category/format/push/code/importance-tier, and generic content-anchored
+  verification codes are stable on category/format/push/code (importance
+  policy high with documented gold noise, see §5.4).
 * **Some fields are not deterministic in the LLM gold** — identical input
   produced both labels, so no deterministic module can reproduce them:
   GitHub CI importance (694 normal vs 519 low, interleaved on the same day),
@@ -198,7 +200,7 @@ Key properties:
 
 | Module | `NAME` | Preconditions | Owned policy |
 |---|---|---|---|
-| `email_fast_path_code.py` | `verification_code` | registered provider sender + subject family + grounded code + no attachments | `verification_code` / `code_card` / importance by provider (Binance critical, Bybit high, npm high, OpenAI normal, USTC critical) / `action.required=false` / no deadline / risk none |
+| `email_fast_path_code.py` | `verification_code` | registered provider sender + subject family + grounded code + no attachments, OR any sender with grounded code + verification-code intent + no attachments | `verification_code` / `code_card` / importance by provider (Binance critical, Bybit high, npm high, OpenAI normal, USTC critical) or `high` for the generic policy / `action.required=false` / no deadline / risk none |
 | `email_fast_path_github.py` | `github_actions` | `notifications@github.com` + `[repo] (PR )?Run failed: … - … (sha)` + no attachments | `system_automation_notice` / `summary_only` / importance normal (policy) / `should_notify=true` / action false / no deadline |
 | `email_fast_path_google.py` | `google_account` | `no-reply@accounts.google.com` `Security alert` (new sign-in, backup codes, app password, access grant) or `noreply-accounts@google.com` data sharing + no attachments | `account_security`; per-type importance/mode/risk (§4.2) |
 | `email_fast_path_npm.py` | `npm_publish` | `support@npmjs.com` + `Successfully published <pkg>@<ver>` + no attachments | `system_automation_notice` / `low` / `summary_only` / `should_notify=true` |
@@ -252,10 +254,16 @@ The model tag shown under fast-path deliveries is the short `fastpath`
 
 ### 5.1 Inventory across all three mailboxes
 
-* **Database gold candidates (43 rows)**: 40 `verification_code` final-category
-  rows (Gmail 28, USTC 12, 163 0) plus 3 rows that merely contain code-like
-  tokens (`unknown_needs_llm` forwarded Telegram code, Google student-plan
-  deadline mis-extraction, HeroSMS confirmation code).
+* **Database gold candidates**: 40 `verification_code` final-category rows
+  (Gmail 28, USTC 12, 163 0) plus 3 `unknown_needs_llm` rows that are
+  actually code-bearing verification mails (Google recovery email, HeroSMS
+  EN/CN confirmations). Since 0.25.0 the generic policy matches 38 of the 40
+  final-category rows (all 38 with a grounded code) and all 3 mislabelled
+  code mails; 1 legacy forwarded `Your Code - 922779` label+intent mail also
+  matches (42 verification-code matches total). The only two unmatched
+  `verification_code` rows are non-code negatives: the Bybit “authenticator
+  bound” notice (no code in body) and an anti-fraud reminder mislabelled in
+  gold.
 * **Provider breakdown (DB)**: Bybit 4 (3 real code cards + 1 “authenticator
   bound” gold defect), Binance 5, OpenAI 1, npm 1, USTC 1 (legacy
   `code_extraction`), synthetic test senders 22 (test agent, self-sent
@@ -267,21 +275,27 @@ The model tag shown under fast-path deliveries is the short `fastpath`
   ToDesk, CCF, IEEE, Parsec, SimpleTex, W&B, HuggingFace, …). Their bodies
   were fetched read-only and categorized: 113 contain code context,
   12 link-only verification (“Verify your email address”), 4 tax-invoice
-  check-code mails (must be rejected), 8 other/HTML-shell mails.
+  check-code mails (must be rejected), 8 other/HTML-shell mails. These are
+  historical unprocessed mail; the 0.25.0 generic content-anchored policy
+  handles them without needing per-sender registrations.
 * **Generic extractor coverage on those 113**: a code is extracted from 94;
   the 19 non-extractions are 12 link-only mails, 4 tax-invoice check codes
   (rejected by design), 3 “please open this URL in a browser” HTML-shell
   mails with no code in the text. No genuine code-bearing historical mailbox
   message is missed.
-* The 22 synthetic test mails are **not** routed by the fast path (see §7.4):
-  their gold importance flips between high/urgent/low for identical test
-  bodies, so they stay on the LLM path.
+* The 22 synthetic test mails now route through the generic policy
+  (`provider=generic`, importance `high`); their historical gold importance
+  flips between high/low (one low probe, normal mislabels) and is documented
+  as `gold_noise_vc_importance` in the regression report.
 
 ### 5.2 Extraction engine (`email_fast_path_code.extract_code`)
 
 1. Mask URLs and e-mail addresses (tokens inside links never become codes).
 2. Candidate tokens: 4–8 digit numbers, or 4–8 char alphanumeric tokens that
-   contain both letters and digits (e.g. `7YCL9G`).
+   contain both letters and digits (e.g. `7YCL9G`); an explicitly anchored
+   mixed-case token without digits (e.g. `您的验证码 Lfgoyk`) is accepted
+   only for 5–8 chars and never when it is a common stopword (`below`,
+   `confirm`, `verify`, `email`, …).
 3. Scoring: explicit `keyword … code` anchors (100) > `code:` label anchors
    (70) > keyword-window hits (45–55) > alnum window hits (50).
    Multilingual keyword set: Chinese simplified/traditional (验证码/校验码/
@@ -295,10 +309,12 @@ The model tag shown under fast-path deliveries is the short `fastpath`
    (`código de verificación`), Russian (`код подтверждения`), Japanese
    (`認証コード`/`認証番号`), Korean (`인증번호`).
 4. Rejections: 4-digit years (1900–2099), any candidate in a tax-invoice
-   window (`票据|发票|税额|invoice…`), currency amounts (`¥/$/CNY/USD` left or
+   window (`票据|发票|税额|invoice…`), a promotional-coupon window
+   (`优惠码|折扣码|优惠券|促销|满减|立减|coupon|promo|discount|checkout|
+   shop now|buy now|% off`), currency amounts (`¥/$/CNY/USD` left or
    `元/CNY…` right), phone/hotline/contact/order/postal hints within 24
    chars, phone-shaped `digits-digits` groups (e.g. `0551-63600800`), and
-   candidates without digits.
+   unanchored candidates without digits.
 5. Deduplication: the same code value repeated inside one mail collapses to
    one candidate; `extract_code` returns the best-scored, earliest candidate.
    Cross-message dedupe is not applied: one notification bubble corresponds
@@ -314,7 +330,7 @@ patterns: `有效期为/有效时长(为) N 分钟`, `N 分钟内有效`, `N 分
 `N minutes valid`, Chinese numerals (`两小时后过期` → 120 min), plus explicit
 deadlines (`有效期至 …`, `valid until …`, `在 2021-07-12 12:10:00 之前有效`).
 
-### 5.4 Provider profiles
+### 5.4 Provider profiles and generic sender policy (since 0.25.0)
 
 | id | sender match | subject family | importance | service label |
 |---|---|---|---|---|
@@ -324,15 +340,37 @@ deadlines (`有效期至 …`, `valid until …`, `在 2021-07-12 12:10:00 之�
 | `npm` | `support@npmjs.com` | `^\[npm\].*\botp\b` | high | npm |
 | `ustc` | `id@ustc.edu.cn` | `新环境|非受信设备|验证码` | critical | 中国科学技术大学统一身份认证 |
 
-Any other sender returns no match (LLM keeps ownership): the gold importance
-and risk for unknown senders is not deterministic, and a wrong importance tier
-on a credential mail is worse than one extra model call. The generic
-extractor above is shared by all profiles and is unit-tested on generic
-formats; adding a provider is a single table entry plus a gold sample.
+Any other sender falls through to the **generic policy** (`provider=generic`):
+the mail matches when `extract_code` finds a grounded code AND the message
+has explicit verification-code intent (`_KW_RE` in subject/body, or a
+label-anchor `your code is: …`/`code: …` together with `verify your email` /
+`confirm your account` / `your code` intent). Generic policy values:
+`verification_code` / `code_card` / importance `high` / `service = from_name
+or sender` / confidence 0.96 / `action.required=false` / no deadline / risk
+`none`. Attachments, missing codes, anti-fraud / tax-invoice / phone /
+amount / promo-guard negatives and messages without verification intent
+return no match so the LLM keeps ownership.
+
+**Sender-binding audit of the other fast-path modules (0.25.0)** — each of
+the remaining four modules still matches its exact service sender, and a
+full scan of all 2398 corpus rows found **zero** same-family mails from any
+other sender, so their sender checks are kept:
+
+| module | sender condition | corpus rows of same family from other senders | verdict |
+|---|---|---|---|
+| `github_actions` | `notifications@github.com` + `[repo] (PR )?Run failed: … (sha)` | 0 | keep sender check (same-sender unmatched rows are PR comment/review `Re:` mails, not workflow failures) |
+| `google_account` | `no-reply@accounts.google.com` / `noreply-accounts@google.com` | 0 | keep (unmatched account-security mail is from other services: Bybit/Binance/OpenAI/Steam/…) |
+| `npm_publish` | `support@npmjs.com` + `Successfully published <pkg>@<ver>` | 0 | keep (same-sender unmatched rows are token/2FA notices, not publish confirmations) |
+| `citic_daily` | `service@service.citiccard.com` + `每日交易助手` | 0 | keep |
+
+The generic extractor above is shared by all profiles and is unit-tested on
+generic formats; adding a provider profile is a single table entry plus a
+gold sample.
 
 ### 5.5 Card presentation
 
-For matched provider codes the decision is `content_mode=code_card`,
+For matched verification-code decisions (registered provider or generic) the
+decision is `content_mode=code_card`,
 `special_card=code`, `summary_style=paragraph`, `action.required=false`,
 `deadline.has_deadline=false`, `risk=none`, `should_notify=true`. The
 production composer renders the canonical card:
@@ -379,30 +417,31 @@ An **error** is any owned-field mismatch that is not explained by one of the
 12 documented rules printed in the report (policy / gold_noise / gold_defect).
 `--strict` exits non-zero if any error remains.
 
-### 6.2 Result (snapshot 2026-12-16, strict mode exit 0)
+### 6.2 Result (snapshot 2026-12-16, strict mode exit 0; updated for 0.25.0)
 
 * Corpus: 2398 messages → buckets: LLM-validated 2080 (2079 pushed + 1
   skipped, none of the skipped row fires), pending 18, legacy 215, failover
   placeholders 79, legacy fast-lane 2, other 4.
-* Coverage: fast path matched **1675 / 2398 (69.85%)** — github_actions 1295,
-  npm_publish 315, google_account 40, verification_code 11, citic_daily 14.
-  On the LLM-validated conformance slice: **1561 / 2080 (75.05%)** matched;
-  519 rows stayed on the LLM route (Scholar digests, newsletters, personal
-  mail, synthetic test mail, non-code provider notices, …).
-* Conformance: **fired LLM rows 1561, aligned rows 1561, errors 0**.
-  * verification-code code alignment 10/10; service labels 10/10;
-    summary facts aligned 100% in every module (1561/1561); card template
-    fact checks 1561/1561.
-  * Negative cases: 5/5 pass (never fire; tax-invoice extractor returns no
+* Coverage: fast path matched **1706 / 2398 (71.14%)** — github_actions 1295,
+  npm_publish 315, google_account 40, verification_code 42, citic_daily 14.
+  On the LLM-validated conformance slice: **1579 / 2080 (75.91%)** matched;
+  501 rows stayed on the LLM route (Scholar digests, newsletters, personal
+  mail, non-code provider notices, …). Verification-code coverage: all 42
+  real code-bearing candidates in the snapshot match (including pending /
+  legacy / mislabelled rows); the only 2 unmatched `verification_code` rows
+  are non-code negatives (Bybit binding notice, anti-fraud reminder).
+* Conformance: **fired LLM rows 1579, aligned rows 1579, errors 0**.
+  * verification-code code alignment 28/28; summary facts aligned 100% in
+    every module (1579/1579); card template fact checks 1579/1579
+    (verification-code cards 28/28 require the fenced code block).
+  * Negative cases: 4/4 pass (never fire; tax-invoice extractor returns no
     code).
-  * Card conformance (10 LLM verification-code rows): 0 byte-identical (the
-    code is intentionally a fenced block since 0.23.2); 7 composer-era cards
+  * Card conformance (28 LLM verification-code rows): 10 composer-era cards
     share identical chrome and carry the same code in a fenced block where
-    the gold card uses ``## `code` `` (the gold cards add only documented
-    gold defects/extras: `**需要处理** - Please do`, mined risk notes,
-    editorial links); 3 are pre-composer adaptive-era cards whose layout
-    differs by era. Card template fact checks require the fenced code block
-    on all 10 rows (10/10).
+    the gold card uses ``## `code` ``; 9 are pre-composer adaptive-era cards;
+    1 same-code-different-chrome; 8 other-difference (the newly-matched
+    generic/mislabelled rows use the code-card layout instead of the gold
+    summary card).
 * Documented expected differences (field-mismatch entries, with row ids and
   samples in the JSON report):
 
@@ -412,13 +451,16 @@ An **error** is any owned-field mismatch that is not explained by one of the
 | `policy_github_action_required` | policy | 39 | sporadic editorial live_action; fast path = false |
 | `policy_google_signin_content_mode` | policy | 8 | identical “new sign-in” alerts get both modes; fast path = summary_only (majority 16) |
 | `policy_google_action_required` | policy | 3 | sporadic editorial live_action; fast path = false |
-| `policy_vc_code_card_deadline` | policy | 3 | 2026-11-05/06 Bybit gold rows predate the current code-card no-deadline policy (`email_delivery.py`) |
-| `gold_noise_vc_risk` | gold_noise | 8 | risk level varies by message in gold; fast path = none |
+| `policy_vc_code_card_deadline` | policy | 8 | historical code-card gold rows (Bybit, recovery email, mislabelled HeroSMS) predate the current code-card no-deadline policy (`email_delivery.py`) |
+| `gold_noise_vc_risk` | gold_noise | 12 | risk level varies by message in gold; fast path = none |
+| `gold_noise_vc_category` | gold_noise | 3 | clear code mails (HeroSMS ×2, Google recovery) were labelled `unknown_needs_llm` by the historical LLM |
+| `gold_noise_vc_content_mode` | gold_noise | 3 | the same three mislabelled rows were delivered as `summary_only`; fast path = `code_card` |
+| `gold_noise_vc_importance` | gold_noise | 3 | non-registry sender importance has no deterministic signal (majority high; one low probe, two normal mislabels); generic policy = high |
 | `gold_noise_google_risk` | gold_noise | 6 | risk varies across identical alerts; fast path uses per-type policy (sign-in medium, backup codes/app password high, access grant low, sharing none) |
 | `gold_noise_npm_publish_label` | gold_noise | 4 (3 rows) | 2 `unknown_needs_llm` rows + 1 `normal` importance row against the 284-row pattern |
 | `gold_noise_github_category` | gold_noise | 2 | two `unknown_needs_llm` labels against the 1211-row pattern |
 | `gold_noise_github_risk` | gold_noise | 2 | the same two rows carry risk low |
-| `gold_defect_vc_action_artifact` | gold_defect | 6 | gold `action.required=true` with `Please do` (5 Binance) / truncated `pm] OTP…` (npm) |
+| `gold_defect_vc_action_artifact` | gold_defect | 8 | gold `action.required=true` with `Please do` (5 Binance), truncated `pm] OTP…` (npm), or mislabelled code rows; fast path = false |
 | `gold_defect_github_deadline_artifact` | gold_defect | 1 | gold deadline equals the workflow `Finished` timestamp |
 
 ## 7. Operations
@@ -465,18 +507,24 @@ catalog.
 
 ### 7.4 Known limits / residual risks
 
-* 519 LLM-validated rows still use the model route (Scholar digests,
-  newsletters, personal correspondence, provider account notices, synthetic
-  test traffic). That is intentional: their gold labels are not deterministic
-  enough for a zero-error deterministic module.
+* 501 LLM-validated rows still use the model route (Scholar digests,
+  newsletters, personal correspondence, provider account notices, non-code
+  notifications). That is intentional: their gold labels are not
+  deterministic enough for a zero-error deterministic module.
 * Fast-path cards are deterministic gold-style templates (structured
   headings, bullet facts and `快捷操作` links) rendered under the shared card
-  chrome and interaction guidance; the LLM editorial prose and editorial link
-  selection for unmatched mail are not reproduced.
-* Generic (unregistered-sender) verification-code routing is intentionally
-  off: gold importance/risk for unseen senders is not deterministic. The
-  extractor itself is generic and multilingual; registering a provider is a
-  table entry.
+  chrome and interaction guidance; the LLM editorial prose and editorial
+  link selection for unmatched mail are not reproduced.
+* Verification-code routing is sender-agnostic since 0.25.0: registered
+  profiles keep their service identity/importance; other senders use the
+  generic content-anchored policy (importance high, service from_name or
+  sender). Three historical `unknown_needs_llm`/summary_only mislabels are
+  documented `gold_noise_vc_*` rules; the two non-code negatives (Bybit
+  binding notice, anti-fraud reminder) remain required non-matches, and
+  promotional coupon codes are rejected by the promo window guard.
+* The other four fast-path modules stay sender-bound to their exact service
+  senders after a full-corpus audit found zero same-family mails from other
+  senders (see §5.4).
 * The gold regression ran against the 2026-12-16 production snapshot and the
   read-only mailbox body fetch without modifying production configuration,
   data, queues or the running gateway during analysis. The 0.23.0 release is

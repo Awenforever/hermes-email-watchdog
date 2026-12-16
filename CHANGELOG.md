@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.25.0 - 2026-12-16
+
+Sender-agnostic verification-code fast path (content-anchored, zero gold errors).
+
+- `email_fast_path_code` no longer requires a registered sender domain:
+  registered provider profiles keep their service identity/importance tiers
+  (Binance critical, Bybit high, npm high, OpenAI normal, USTC critical), and
+  any other sender now matches the generic policy when the message carries a
+  grounded verification code (`extract_code`) plus explicit verification-code
+  intent in subject/body. Generic policy: `verification_code` / `code_card` /
+  importance `high` / `service = from_name or sender` / action false / no
+  deadline / risk none.
+- Extractor hardening: anchored mixed-case no-digit codes (e.g. `Lfgoyk`),
+  `verify your email` / `your code` label intent, and a promotional-coupon
+  rejection window (`promo/coupon/discount/checkout/% off/优惠码…`).
+  Anti-fraud education, Bybit authenticator-bound notice, tax-invoice check
+  codes, phone numbers, amounts, years and link-only mails still never match.
+- Gold regression (strict, 2026-12-16 snapshot): matched 1706/2398 (71.14%),
+  LLM-validated 1579/2080 (75.91%), fired LLM rows 1579, aligned 1579,
+  conformance errors 0; verification-code fired 28 LLM rows (42 total),
+  code checks 28/28, cards 28/28. All 42 real coded verification-code mails
+  in the corpus now match (including pending/legacy rows); the only two
+  unmatched `verification_code` rows are the code-less Bybit binding notice
+  and the anti-fraud reminder (negative cases 4/4 pass). New documented gold
+  noise rules: `gold_noise_vc_category` (3), `gold_noise_vc_content_mode`
+  (3), `gold_noise_vc_importance` (3).
+- Sender-binding audit of the other fast-path modules: github_actions,
+  google_account, npm_publish and citic_daily match exact service senders;
+  scanning all 2398 historical rows found zero same-family mails from other
+  senders, so their sender checks are kept (loosening would add false-positive
+  risk without coverage gain).
+
 ## 0.24.0 - 2026-12-16
 
 Periodic Agently OAuth credential keepalive owned by the watchdog loop.
