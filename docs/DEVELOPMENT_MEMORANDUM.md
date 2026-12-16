@@ -3,6 +3,31 @@
 This document records non-negotiable engineering invariants and regression
 history. It is intentionally separate from the product README.
 
+## 2026-12-16 — Agently credential keepalive is owned by the watchdog (0.24.0)
+
+- The watchdog hook loop owns periodic Agently OAuth keepalive
+  (`scripts/email_agently_keepalive.py`, `agently_keepalive` config block,
+  default-on, `interval_hours=12`, workspaces `["hermes"]`).
+  It runs `agently-cli auth refresh` per workspace with an explicit
+  `AGENTLY_WORKSPACE` and without `HERMES_SESSION_ID`, so the canonical
+  Hermes HOME + `hermes` workspace credential store is the single writable
+  primary path. Other workspaces can be added explicitly, but are not kept
+  as parallel writable credential stores by default (on 2026-12-16 a new
+  device login for the same Agently account was observed to coincide with
+  the other workspace's refresh token turning invalid_grant).
+  The CLI is only a credential control-plane call: no Agently mail transport
+  is re-introduced (the dead-transport test allowlists this one module).
+- A missing CLI or a never-logged-in workspace is silent and writes no state.
+  Definitive failures (`invalid_grant`, or credentials lost after a healthy
+  state) alert once per failure cycle through the durable notification outbox;
+  transient timeout/transport errors alert only after two consecutive
+  failures. Recovery clears the alert state; a later failure is a new cycle.
+  Alert text/metadata never include token values; state lives in
+  `agently_keepalive.json` under the plugin state root and is summarized in
+  `status.json` (`agently_keepalive`).
+- Keepalive tests inject a fake `runner`/`base_env` and a temporary state file;
+  an absent CLI returns before touching state.
+
 ## 2026-12-16 — Deterministic fast path (enabled by default since 0.23.0)
 
 - The fast path (`scripts/email_fast_path.py` + `email_fast_path_*` modules)

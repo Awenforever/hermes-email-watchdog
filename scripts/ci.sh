@@ -48,6 +48,7 @@ tests=(
   test_email_inbound_identity.py
   test_email_inbound_bridge.py
   test_email_fast_path.py
+  test_email_agently_keepalive.py
 )
 for test in "${tests[@]}"; do
   python3 "${ROOT}/tests/${test}"

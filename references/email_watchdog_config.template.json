@@ -76,6 +76,16 @@
     "learn_from_user_feedback_only": true,
     "runtime_activation": false
   },
+  "agently_keepalive": {
+    "enabled": true,
+    "interval_hours": 12,
+    "timeout_seconds": 30,
+    "workspaces": [
+      "hermes"
+    ],
+    "alert_on_failure": true,
+    "cli": ""
+  },
   "delivery": {
     "auto_download_attachments": true,
     "forward_attachments": true,

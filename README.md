@@ -48,6 +48,10 @@ Email Watchdog 以只读方式持续理解新邮件。它不是机械地“总�
 
 配置项 `notification.fast_path` 默认 `{"enabled": true, "modules": {}}`；如需回到全量模型路径，把 `enabled` 设为 `false`，或把 `modules.<模块名>` 设为 `false` 单独关闭某个模块。金标回归结果与字段归属见 [docs/FAST_PATH.md](docs/FAST_PATH.md)。
 
+### Agently 凭据周期性保活（0.24.0 起）
+
+运行环境装有 `agently-cli` 时，watchdog 会在主循环里按 `agently_keepalive.interval_hours`（默认 12 小时）对配置的 workspace（默认 `hermes`，即 Hermes 周报等共用的规范 workspace）强制执行 `agently-cli auth refresh`，并把每个 workspace 的状态与到期时间写入 `agently_keepalive.json`（同样汇总进 `status.json`）。CLI 不存在或某个 workspace 从未登录时静默跳过；`invalid_grant` 或健康凭据丢失会立即通过通知 outbox 发一条告警（同一失败周期只发一次，恢复后自动清除），超时/网络类错误连续两次才告警。配置项 `agently_keepalive` 支持 `enabled`、`interval_hours`、`timeout_seconds`、`workspaces`、`alert_on_failure`、`cli`。
+
 ## 让 Hermes 帮你安装
 
 把仓库链接交给 Hermes，并直接说：

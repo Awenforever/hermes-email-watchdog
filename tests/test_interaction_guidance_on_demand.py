@@ -187,10 +187,13 @@ class DeadAgentlyTransportRemovedTests(unittest.TestCase):
     def test_no_agently_cli_transport_refs(self):
         scripts = sorted((ROOT / "scripts").glob("*.py"))
         self.assertTrue(scripts)
+        # The keepalive module only drives `agently-cli auth refresh` (OAuth
+        # credential hygiene); it is not a mail transport.
+        control_plane = {"email_agently_keepalive.py"}
         offenders = []
         for path in scripts:
             text = path.read_text(encoding="utf-8")
-            if "agently-cli" in text:
+            if "agently-cli" in text and path.name not in control_plane:
                 offenders.append(path.name + ":agently-cli")
             for dead in ("def list_agently", "def read_agently",
                          "def download_agently_attachment", "def _download_agently"):

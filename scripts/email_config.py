@@ -134,6 +134,17 @@ DEFAULT_CONFIG = {
         "learn_from_user_feedback_only": True,
         "runtime_activation": False,
     },
+    # EMAIL_WATCHDOG_AGENTLY_KEEPALIVE_V1: periodic refresh of Agently CLI
+    # OAuth credentials inside the watchdog loop (silent when CLI/workspace is
+    # absent; edge alerts on invalid_grant/timeout via the notification outbox).
+    "agently_keepalive": {
+        "enabled": True,
+        "interval_hours": 12,
+        "timeout_seconds": 30,
+        "workspaces": ["hermes"],
+        "alert_on_failure": True,
+        "cli": "",
+    },
     "delivery": {
         "auto_download_attachments": True,
         "forward_attachments": True,
