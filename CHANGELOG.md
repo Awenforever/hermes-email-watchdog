@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.23.1 - 2026-12-16
+
+Gold-style deterministic fast-path cards and a shorter model tag.
+
+- Fast-path deliveries now render module-owned structured cards that follow
+  the historical gold layout instead of a generic summary paragraph: GitHub
+  Actions failure cards (`**<workflow> 工作流运行失败**` with
+  仓库/分支/提交/耗时/结果 bullets and `[查看运行结果](run_url)`, per-job
+  status bullets for PR runs), npm publish cards (`**pkg@version 已成功发布。**`
+  with UTC + 北京时间, source IP and shasum), Google security-alert /
+  data-sharing cards (`**新登录提醒**` etc. with `检查账户活动` /
+  `查看账户安全通知` links, `**共享摘要**`), CITIC daily summary cards
+  (`**<M>月<D>日交易汇总**`); verification-code cards keep the composer
+  code-card layout.
+- Delivery provenance now uses the short model tag `fastpath` (was
+  `fast_path:<module>`); module identity remains in
+  `semantic_observations.decision_source=fast_path`,
+  `normalization_repairs` and the delivery `fast_path` metadata.
+- Gold regression: 0 unexplained errors; card template fact checks added
+  (1561/1561); verification-code card conformance unchanged.
+
 ## 0.23.0 - 2026-12-16
 
 Deterministic fast path (enabled by default; every module on).

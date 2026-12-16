@@ -3,11 +3,13 @@
 > Reader: maintainers and reviewers of `hermes-email-watchdog`.
 > Purpose: design, gold evidence and operating contract of the deterministic
 > fast-path router (`scripts/email_fast_path.py`).
-> As of 2026-12-16 (release 0.23.0), the fast path is implemented,
+> As of 2026-12-16 (release 0.23.1), the fast path is implemented,
 > gold-validated and **enabled by default** (`notification.fast_path.enabled=true`,
-> all modules on). The operator approved the default-on setting and the
-> production rollout after reviewing the gold regression report; set
-> `enabled=false` (or a per-module `false`) to restore the LLM route.
+> all modules on). Fast-path cards render deterministic gold-style module
+> templates under the shared chrome, and the delivery model tag is the short
+> `fastpath`. The operator approved the default-on setting and the production
+> rollout after reviewing the gold regression report; set `enabled=false` (or
+> a per-module `false`) to restore the LLM route.
 
 ## 1. Why
 
@@ -151,10 +153,10 @@ email_delivery.deliver_email (production route, durable lane)
         │      │      verification_code → github_actions → google_account → npm_publish → citic_daily
         │      ├─ first module that returns a match → decision draft
         │      ├─ email_semantic_schema.normalize_and_validate(decision, message_key, facts)
-        │      └─ matched? semantic_meta(decision_source="fast_path", model="fast_path:<module>", llm_called=False)
+        │      └─ matched? semantic_meta(decision_source="fast_path", model="fastpath", llm_called=False)
         │
         ├─ matched  → skip analyze_email() and skip editorial review (decision is terminal)
-        │             composer.render_notification → ensure_card_chrome → append_interaction_guidance
+        │             module card template (gold-style sections) → ensure_card_chrome → append_interaction_guidance
         │             _persist_delivery (analysis carries fast_path_module/fast_path_version)
         │             persist_production_observation (semantic_observations.decision_source="fast_path")
         └─ no match → existing durable semantic + editorial route, unchanged
@@ -211,9 +213,38 @@ Key properties:
 | should_notify | explicit `true` (terminal decision, honoured by delivery) | everything else |
 | action.required / deadline / risk / attachments / reminders | fixed module policy (`false` / `false` / per-type or none / `none` when preconditions hold / empty) | everything else |
 | notification summary | deterministic Chinese template built from parsed facts (repo/workflow/branch/sha/duration/jobs; code/validity/service; device/app/alert type; package/version/time/shasum; date/amount) | LLM prose for unmatched mail |
-| headline/body card prose, editorial polish, link selection | canonical composer card (`email_assistant_composer`) + existing chrome/guidance — **not** editorial prose | LLM + editorial review |
+| headline/body card sections, quick actions | deterministic gold-style module card template (`email_fast_path.card_body`): heading, bullet facts with inline code, closing line, `**快捷操作**` links (GitHub `查看运行结果`, Google `检查账户活动`/`查看账户安全通知`); verification codes keep the composer code-card layout (`**验证码**` + `## \`code\``) | LLM + editorial review |
 | code, service, validity, dedupe_key | verification-code facts (for audit/dedup) | — |
 | memory/learning side effects | none written by the router; delivery still records learning/memory/observations with `decision_source="fast_path"` | unchanged |
+
+### 4.3 Deterministic card templates (since 0.23.1)
+
+Each module returns a `card` body built by `email_fast_path.card_body` (the
+same `**发件人**`/`**主题**` block as the composer, never the model prose).
+The delivery route prepends the shared chrome and appends the interaction
+guidance, so matched mail keeps the historical gold card layout:
+
+* **GitHub Actions** (`Run failed` on a branch):
+  `**<workflow> 工作流运行失败**` followed by
+  `仓库`/`分支`/`提交`/`耗时`/`结果`（`<job>` 作业失败，含 N 条注解）/
+  optional `通过作业`, the closing `可查看运行结果以定位失败原因。`, and
+  `**快捷操作** - [查看运行结果](run_url)`.
+  `PR run failed` uses `**<workflow> 运行失败**` with one bullet per job
+  (`失败/成功（N 条注解）`) and the PR title.
+* **npm publish**: `**<pkg>@<version> 已成功发布。**` with `发布时间`
+  (UTC + 北京时间), `发布来源 IP`, `包校验值（shasum）`.
+* **Google security alert**: `**新登录提醒**` (device, recovery-copy note),
+  `**两步验证备用码已生成**`, `**应用专用密码已创建**`,
+  `**第三方应用访问授权**`; `**快捷操作**` carries `检查账户活动`
+  (AccountChooser link from the mail) and `查看账户安全通知`.
+  Data sharing: `**共享摘要**` with `应用` / `共享时间`.
+* **CITIC daily**: `**<M>月<D>日交易汇总**` with `当日交易合计 **CNY X**`.
+* **Verification code**: `**验证码**` + `## \`<code>\`` (identical to the
+  historical composer code card).
+
+The model tag shown under fast-path deliveries is the short `fastpath`
+(module identity stays in `fast_path={module,version}` and
+`normalization_repairs`).
 
 ## 5. Verification-code fast path (deep dive)
 
@@ -334,8 +365,11 @@ persisted gold:
 * summary fact preservation: repo/workflow/branch/sha/duration, code and
   validity, device/app, package/version, date/amount must appear in the
   template summary;
-* card conformance for verification codes: render the production composer +
-  chrome + guidance and compare with the historical card text;
+* card conformance for verification codes: render the production card
+  (`card` body + chrome + guidance) and compare with the historical card text;
+* card template fact checks: every fired row must produce a non-empty module
+  card carrying its structured facts (heading, repo/commit/run URL, code
+  block, device/app, package/version, amount);
 * negative cases: anti-fraud mislabel, Bybit binding notice, Google Support
   request, synthetic test sender, tax-invoice check code must never fire.
 
@@ -355,7 +389,8 @@ An **error** is any owned-field mismatch that is not explained by one of the
   mail, synthetic test mail, non-code provider notices, …).
 * Conformance: **fired LLM rows 1561, aligned rows 1561, errors 0**.
   * verification-code code alignment 10/10; service labels 10/10;
-    summary facts aligned 100% in every module (1561/1561).
+    summary facts aligned 100% in every module (1561/1561); card template
+    fact checks 1561/1561.
   * Negative cases: 5/5 pass (never fire; tax-invoice extractor returns no
     code).
   * Card conformance (10 LLM verification-code rows): 1 exact match
@@ -406,7 +441,7 @@ An **error** is any owned-field mismatch that is not explained by one of the
 
 A fast-path delivery records: `routes_reasons=["fast_path:<module>"]`,
 result `fast_path={module, version, reasons, facts}`, semantic meta
-`decision_source="fast_path"`, `model="fast_path:<module>"`, `llm_called=false`,
+`decision_source="fast_path"`, `model="fastpath"`, `llm_called=false`,
 `normalization_repairs=["fast_path:<module>:<version>"]`, and
 `analysis_json.fast_path_module/fast_path_version`. `semantic_observations`
 stores the fast-path decision with `decision_source="fast_path"` and
@@ -430,9 +465,10 @@ catalog.
   newsletters, personal correspondence, provider account notices, synthetic
   test traffic). That is intentional: their gold labels are not deterministic
   enough for a zero-error deterministic module.
-* Fast-path summaries are deterministic templates, not LLM prose; the card
-  keeps the canonical composer structure (chrome + sections + guidance) but
-  not the editorial-review wording or extracted editorial links.
+* Fast-path cards are deterministic gold-style templates (structured
+  headings, bullet facts and `快捷操作` links) rendered under the shared card
+  chrome and interaction guidance; the LLM editorial prose and editorial link
+  selection for unmatched mail are not reproduced.
 * Generic (unregistered-sender) verification-code routing is intentionally
   off: gold importance/risk for unseen senders is not deterministic. The
   extractor itself is generic and multilingual; registering a provider is a

@@ -104,6 +104,32 @@ def module_catalog() -> List[Dict[str, str]]:
     return catalog
 
 
+def _card_code(value: Any) -> str:
+    text = str(value or "").replace("\x00", "").strip()[:400].replace("`", "′").replace("\n", " ")
+    return f"`{text}`"
+
+
+def card_body(email: Mapping[str, Any], sections: str = "") -> str:
+    """Build the deterministic card body below the canonical chrome.
+
+    The sender/subject block mirrors ``email_assistant_composer`` so
+    ``ensure_card_chrome`` only prepends the shared header/meta lines and every
+    fast-path card keeps the same identity provenance as LLM-rendered cards.
+    ``sections`` is the module's gold-style template (headings, bullet facts,
+    quick-action links) rendered instead of LLM prose.
+    """
+    import email_identity
+
+    email = dict(email or {})
+    sender = email_identity.canonical_sender(email)
+    subject = str(email.get("subject") or "").replace("\x00", "").strip()[:280] or "无主题"
+    lines = [f"**发件人** {_card_code(sender)}", "", f"**主题** {_card_code(subject)}"]
+    body = str(sections or "").strip()
+    if body:
+        lines.extend(["", body])
+    return "\n".join(lines)
+
+
 def build_facts(email: Mapping[str, Any], features: Mapping[str, Any]) -> Dict[str, Any]:
     """Deterministic facts shared with ``email_semantic_schema`` validation."""
     email = dict(email or {})
@@ -300,6 +326,7 @@ def route(
             "module": name,
             "version": str(match.get("version") or getattr(module, "VERSION", "") or ""),
             "decision": validated,
+            "card": str(match.get("card") or "").strip(),
             "facts": {str(key): module_facts[key] for key in sorted(module_facts)},
             "confidence": match.get("confidence"),
             "reasons": [str(item) for item in (match.get("reasons") or [])][:8],
@@ -331,7 +358,7 @@ def semantic_meta(result: Mapping[str, Any]) -> Dict[str, Any]:
         "cache_hit": False,
         "llm_called": False,
         "decision_source": "fast_path",
-        "model": f"fast_path:{module}" if module else "fast_path",
+        "model": "fastpath",
         "message_key": str(result.get("message_key") or ""),
         "latency_ms": int(result.get("latency_ms") or 0),
         "decision": dict(decision),

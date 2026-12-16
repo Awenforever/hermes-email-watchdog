@@ -2234,11 +2234,13 @@ if _ew_prod_previous_deliver_email is not None and not getattr(_ew_prod_previous
         route_reason = []
         evidence_fallback_reason = ""
         fast_path_meta = {}
+        fast_path_card = ""
         try:
             fast_path_route = email_fast_path.route(email or {}, rule_result or {}, analysis or {})
             if fast_path_route.get("matched"):
                 semantic_meta = email_fast_path.semantic_meta(fast_path_route)
                 fast_path_meta = dict(semantic_meta.get("fast_path") or {})
+                fast_path_card = str(fast_path_route.get("card") or "")
                 route_reason = ["fast_path:" + str(fast_path_route.get("module") or "")]
             else:
                 semantic_meta = email_semantic_engine.analyze_email(
@@ -2364,7 +2366,22 @@ if _ew_prod_previous_deliver_email is not None and not getattr(_ew_prod_previous
                 delivery_warnings.append("schedule:" + repr(phase_exc)[:300])
                 schedule, cron_entries = [], []
             try:
-                if evidence_fallback_reason:
+                if fast_path_card:
+                    # Deterministic gold-style module template; chrome and
+                    # interaction guidance are still applied by the shared
+                    # pipeline below.
+                    renderer_meta = {
+                        "ok": True,
+                        "renderer_version": "fast_path_card_v1",
+                        "model": "fastpath",
+                        "text": fast_path_card,
+                        "blocks": [],
+                        "content_mode": str(
+                            ((decision or {}).get("notification") or {}).get("content_mode") or ""
+                        ),
+                        "original_policy": "none",
+                    }
+                elif evidence_fallback_reason:
                     renderer_meta = email_evidence_contract.render_lossless_fallback(
                         email or {}, account or {}, reason=evidence_fallback_reason,
                         delivered_attachments=attachments,

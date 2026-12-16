@@ -77,9 +77,11 @@ def parse_subject(subject: str) -> Optional[Dict[str, Any]]:
 
 
 def _format_duration(seconds: float) -> str:
-    if seconds == int(seconds):
-        return f"{int(seconds)} 秒"
-    return f"{seconds:.1f} 秒"
+    if seconds < 60:
+        return f"{seconds:.1f} 秒"
+    total = int(round(seconds))
+    minutes, secs = divmod(total, 60)
+    return f"{minutes} 分 {secs} 秒" if secs else f"{minutes} 分钟"
 
 
 def parse_body(body: str) -> Dict[str, Any]:
@@ -158,6 +160,77 @@ def build_summary(parsed_subject: Mapping[str, Any], parsed_body: Mapping[str, A
     return summary[:880]
 
 
+def build_card(
+    email: Mapping[str, Any],
+    parsed_subject: Mapping[str, Any],
+    parsed_body: Mapping[str, Any],
+) -> str:
+    """Gold-style structured card template for GitHub Actions failures."""
+    repo = str(parsed_subject.get("repo") or "")
+    workflow = str(parsed_subject.get("workflow") or "")
+    branch = str(parsed_subject.get("branch") or "")
+    commit = str(parsed_subject.get("commit") or "")
+    pr_title = str(parsed_subject.get("pr_title") or "").strip()
+    duration_text = str(parsed_body.get("duration_text") or "")
+    jobs = [job for job in (parsed_body.get("jobs") or []) if isinstance(job, Mapping)]
+    failed = [job for job in jobs if job.get("status") == "failed"]
+    succeeded = [job for job in jobs if job.get("status") == "succeeded"]
+    run_url = str(parsed_body.get("run_url") or "")
+    closing = "可查看运行结果以定位失败原因。" if run_url else "邮件仅通知运行结果，未要求收件人操作。"
+    lines = []
+    if parsed_subject.get("pr"):
+        lines.append(f"**{workflow} 运行失败**")
+        lines.append("")
+        sentence = f"仓库 `{repo}` 的 `{workflow}` 工作流"
+        if pr_title:
+            sentence += f"在 PR「{pr_title}」上"
+        sentence += "运行失败"
+        if duration_text:
+            sentence += f"，耗时 {duration_text}"
+        sentence += "。"
+        lines.append(sentence)
+        if jobs:
+            lines.append("")
+            for job in jobs[:12]:
+                name = str(job.get("name") or "")[:100]
+                status_text = {"failed": "失败", "succeeded": "成功"}.get(str(job.get("status") or ""), str(job.get("status") or ""))
+                annotations = int(job.get("annotations") or 0)
+                note = f"（{annotations} 条注解）" if annotations else ""
+                lines.append(f"- `{name}`：{status_text}{note}")
+            if len(jobs) > 12:
+                lines.append(f"- 其余 {len(jobs) - 12} 个作业略")
+        else:
+            lines.extend(["", f"- 仓库：`{repo}`", f"- 提交：`{commit}`"])
+            if pr_title:
+                lines.append(f"- PR：{pr_title}")
+    else:
+        lines.append(f"**{workflow} 工作流运行失败**")
+        lines.append("")
+        lines.append(f"- 仓库：`{repo}`")
+        lines.append(f"- 分支：`{branch}`")
+        lines.append(f"- 提交：`{commit}`")
+        if duration_text:
+            lines.append(f"- 耗时：{duration_text}")
+        if failed:
+            total_annotations = sum(int(job.get("annotations") or 0) for job in failed)
+            if len(failed) == 1:
+                job = failed[0]
+                note = f"，含 {total_annotations} 条注解" if total_annotations else ""
+                lines.append(f"- 结果：`{str(job.get('name'))[:100]}` 作业失败{note}")
+            else:
+                names = "、".join(f"`{str(job.get('name'))[:80]}`" for job in failed[:6])
+                note = f"，共 {total_annotations} 条注解" if total_annotations else ""
+                lines.append(f"- 结果：{len(failed)} 个作业失败（{names}）{note}")
+        if succeeded:
+            names = "、".join(f"`{str(job.get('name'))[:80]}`" for job in succeeded[:8])
+            lines.append(f"- 通过作业：{names}")
+    lines.append("")
+    lines.append(closing)
+    if run_url:
+        lines.extend(["", "**快捷操作**", f"- [查看运行结果]({run_url})"])
+    return email_fast_path.card_body(email, "\n".join(lines))
+
+
 def evaluate(
     email: Mapping[str, Any],
     features: Mapping[str, Any] | None = None,
@@ -199,6 +272,7 @@ def evaluate(
         "version": VERSION,
         "confidence": 0.98,
         "decision": decision,
+        "card": build_card(email, parsed_subject, parsed_body),
         "facts": {
             "repo": str(parsed_subject["repo"]),
             "workflow": str(parsed_subject["workflow"]),
