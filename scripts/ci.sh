@@ -47,6 +47,7 @@ tests=(
   test_email_newton_real_e2e_grounding_regression.py
   test_email_inbound_identity.py
   test_email_inbound_bridge.py
+  test_email_fast_path.py
 )
 for test in "${tests[@]}"; do
   python3 "${ROOT}/tests/${test}"

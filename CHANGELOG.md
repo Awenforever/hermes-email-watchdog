@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.23.0 - 2026-12-16
+
+Deterministic fast path (enabled by default; every module on).
+
+- New `scripts/email_fast_path.py` registry: modular, evidence-bound modules
+  evaluated before the durable semantic model in the production delivery
+  route. A validated match becomes a terminal SemanticDecisionV2 that skips
+  both the semantic model and editorial review; any non-match, schema
+  failure, disabled module or exception falls back to the unchanged LLM
+  route.
+- Modules: `verification_code` (registered providers Bybit/Binance/OpenAI/
+  npm/USTC; multilingual code + validity extraction, anti-fraud / tax-invoice
+  / phone / amount / link-only negative guards, dedupe key),
+  `github_actions` (GitHub Actions `Run failed` / `PR run failed` mail),
+  `google_account` (Google security alerts + account data-sharing notices),
+  `npm_publish` (`Successfully published` confirmations), `citic_daily`
+  (CITIC credit-card daily transaction summary).
+- `notification.fast_path = {"enabled": true, "modules": {}}` in
+  `email_config.DEFAULT_CONFIG` and the config template; set `enabled=false`
+  or a per-module `false` to return that mail to the LLM route.
+  `email_delivery.prepare_delivery_semantics` skips LLM pre-warm for matched
+  mail.
+- Gold regression harness `scripts/fast_path_gold_regression.py`: replays a
+  read-only production snapshot through the router and classifies each
+  mismatch against documented policy / gold-noise / gold-defect rules.
+  Full 2398-message corpus: 1675 matched (69.85%), 1561/2080 LLM-validated
+  pushed rows matched with 0 unexplained errors.
+- Design and evidence: `docs/FAST_PATH.md`. Tests: `tests/test_email_fast_path.py`
+  (added to the CI matrix).
+- Config hygiene: onboarding `migrate-current` and config sanitize now drop the
+  dead pre-0.14 `notification.fast_lane_enabled` key (with backup + atomic
+  rewrite) so it cannot be confused with the live `notification.fast_path`
+  switch; all live settings are preserved.
+
 ## 0.22.9 - 2026-12-16
 
 Hermes v1.0.4 compatibility declaration.

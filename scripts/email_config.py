@@ -117,6 +117,13 @@ DEFAULT_CONFIG = {
         "show_time": True,
         "show_debug_reason": False,
         "suppress_redundant_summary": True,
+        # EMAIL_WATCHDOG_FAST_PATH_REGISTRY_V1: deterministic routing for
+        # validated mail families (0.23.0 default-on). Set enabled=false or a
+        # per-module false to return that mail to the LLM route.
+        "fast_path": {
+            "enabled": True,
+            "modules": {},
+        },
     },
     # EMAIL_WATCHDOG_SEMANTIC_MEMORY_CONFIG_SHADOW_V1
     "semantic_memory": {
