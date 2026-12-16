@@ -638,7 +638,7 @@ class DeliveryIntegrationTests(unittest.TestCase):
         self.assertEqual(result["route_reasons"], ["fast_path:verification_code"])
         self.assertIn("🔐 验证码", result["notification_text"])
         self.assertIn("**验证码**", result["notification_text"])
-        self.assertIn("## `898176`", result["notification_text"])
+        self.assertIn("```\n898176\n```", result["notification_text"])
         self.assertIn("紧急", result["notification_text"])
         self.assertIn("@原文", result["notification_text"])
         self.assertNotIn("@回复", result["notification_text"])
@@ -827,7 +827,7 @@ class GoldRegressionHarnessTests(unittest.TestCase):
         lcon.execute("CREATE TABLE message_decisions (message_key TEXT, decision_json TEXT)")
         lcon.execute(
             "INSERT INTO message_decisions VALUES (?,?)",
-            (message_key, json.dumps({"delivery": {"notification_text": "### 🔐 验证码｜Gmail\n\n**验证码**\n## `898176`"}})),
+            (message_key, json.dumps({"delivery": {"notification_text": "### 🔐 验证码｜Gmail\n\n**验证码**\n```\n898176\n```"}})),
         )
         lcon.commit()
         lcon.close()

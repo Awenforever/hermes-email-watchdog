@@ -915,7 +915,7 @@ def render_notification(
                 blocks.append("账单摘要")
     elif category == "verification_code":
         code = _verification_code(f"{subject}\n{body}")
-        _section(lines, "验证码", [f"## {_code(code)}" if code else "请在原邮件中查看验证码。"])
+        _section(lines, "验证码", [f"```\n{code}\n```" if code else "请在原邮件中查看验证码。"])
         blocks.append("验证码")
     else:
         points = _summary_points(decision, category)
