@@ -2214,6 +2214,11 @@ if _ew_prod_previous_deliver_email is not None and not getattr(_ew_prod_previous
         import email_semantic_engine
 
         email_fast_path = importlib.reload(email_fast_path)
+        for _fast_module_name in getattr(email_fast_path, "MODULE_IMPORTS", ()):
+            try:
+                importlib.reload(importlib.import_module(_fast_module_name))
+            except Exception:
+                pass
         email_production_router = importlib.reload(email_production_router)
         email_assistant_composer = importlib.reload(email_assistant_composer)
         email_evidence_contract = importlib.reload(email_evidence_contract)

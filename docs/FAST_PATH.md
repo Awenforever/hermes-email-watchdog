@@ -33,7 +33,7 @@ and rule descriptions are published here.
 | Source | Rows | Notes |
 |---|---|---|
 | `email.db` → `messages` | 2398 | 3 accounts: 163=1392, Gmail=758, USTC=248; `date_seen` 2026-09-25 → 2026-12-16; `push_status`: pushed 2200, suppressed 178, pending 18, skipped 2 |
-| `learning/email_learning.sqlite` → `semantic_observations` | 2200 | full SemanticDecisionV2 per pushed message: llm_validated 2115, conservative_fallback 79, fast_lane 2, empty 4 |
+| `learning/email_learning.sqlite` → `semantic_observations` | 2200 | full SemanticDecisionV2 per pushed message: llm_validated 2115, conservative_fallback 79, fast_lane 2, empty 4; maps to 2177 unique (account, uid) slots (23 duplicate message-key variants across older/newer key formats) |
 | `learning/email_learning.sqlite` → `message_decisions` | 2407 | `decision_json.delivery.notification_text` = rendered card text for 2223 messages |
 | `outbox.json` | 200 | delivered cards for 2026-12-15 23:51 → 2026-12-16 19:33 + `mail_actions` metadata |
 | `email_cache/` | 200 | full original bodies of the newest 200 messages (2026-12-15/16) |
@@ -50,15 +50,16 @@ The corpus spans several pipeline generations, which matters for "what is the
 gold":
 
 * **LLM semantic era** (`intelligent_v2`, semantic decision_json present,
-  `decision_source=llm_validated`): the conformance slice. 2080 pushed rows
-  plus 12 pending rows.
+  `decision_source=llm_validated`): the conformance slice. 2080 mapped rows
+  (2079 pushed + 1 skipped), plus 12 pending LLM rows excluded from
+  comparison.
 * **Legacy era** (no semantic observation; older renderer/rule schema such as
   `code_extraction`, `adaptive_v1e`): 215 rows, plus 2 `fast_lane` rows.
 * **Failover placeholders** (`decision_source=conservative_fallback`): 79
   rows — the model failed at the time, so the pipeline emitted the
   conservative evidence card. These are *not* LLM judgments.
 * **Pending / skipped**: 18 pending (not delivered at snapshot time) and 2
-  skipped.
+  skipped; the 4 rows with an empty semantic source are counted as "other".
 
 The regression harness classifies every row into one of these buckets before
 comparing anything.
@@ -342,8 +343,9 @@ An **error** is any owned-field mismatch that is not explained by one of the
 
 ### 6.2 Result (snapshot 2026-12-16, strict mode exit 0)
 
-* Corpus: 2398 messages → buckets: LLM-validated pushed **2080**, pending 18,
-  legacy 215, failover placeholders 79, legacy fast-lane 2, other 4.
+* Corpus: 2398 messages → buckets: LLM-validated 2080 (2079 pushed + 1
+  skipped, none of the skipped row fires), pending 18, legacy 215, failover
+  placeholders 79, legacy fast-lane 2, other 4.
 * Coverage: fast path matched **1675 / 2398 (69.85%)** — github_actions 1295,
   npm_publish 315, google_account 40, verification_code 11, citic_daily 14.
   On the LLM-validated conformance slice: **1561 / 2080 (75.05%)** matched;
@@ -437,5 +439,7 @@ catalog.
   data, queues, or the running gateway. Production enablement needs a
   separate operator decision.
 * The snapshot includes private mail bodies and must stay outside the
-  repository (scratch/snapshot directories only); the published report
-  contains aggregates, rule descriptions and opaque row ids.
+  repository (scratch/snapshot directories only). The JSON report echoes
+  aggregate counts, rule descriptions, opaque row ids — and the top
+  unmatched sender addresses — so it is operator-only and must not be
+  committed either; this document contains only sanitized aggregates.
