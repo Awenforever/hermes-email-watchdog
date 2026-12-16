@@ -472,7 +472,11 @@ def _gold_code(row: Mapping[str, Any], gold: Mapping[str, Any]) -> str:
 
 
 def render_card(row: Mapping[str, Any], result: Mapping[str, Any]) -> str:
-    """Render a matched decision with the production composer + chrome + guidance."""
+    """Render a matched decision with the production pipeline.
+
+    Fast-path matches carry a deterministic gold-style ``card`` body; older
+    paths and the composer conformance check fall back to the composer.
+    """
     try:
         import email_assistant_composer
         import email_delivery
@@ -481,12 +485,17 @@ def render_card(row: Mapping[str, Any], result: Mapping[str, Any]) -> str:
     email = email_dict(row)
     account = {"label": row.get("account"), "name": row.get("account"), "id": row.get("account")}
     try:
-        meta = email_assistant_composer.render_notification(
-            email, result["decision"], {"attachments": [], "schedule": []}, account
-        )
-        text = email_assistant_composer.ensure_card_chrome(
-            meta.get("text") or "", email, result["decision"], account
-        )
+        decision = result["decision"]
+        card_text = str(result.get("card") or "").strip()
+        if card_text:
+            text = email_assistant_composer.ensure_card_chrome(card_text, email, decision, account)
+        else:
+            meta = email_assistant_composer.render_notification(
+                email, decision, {"attachments": [], "schedule": []}, account
+            )
+            text = email_assistant_composer.ensure_card_chrome(
+                meta.get("text") or "", email, decision, account
+            )
         semantic_meta = email_fast_path.semantic_meta(result)
         replyable = email_delivery._compute_replyable(email, account, semantic_meta)
         return email_delivery.append_interaction_guidance(text, [], replyable)
@@ -555,6 +564,7 @@ def run(data_root: Path, *, render_cards: bool = True) -> Dict[str, Any]:
     fired_buckets: Dict[str, Dict[str, int]] = collections.defaultdict(lambda: collections.Counter())
     code_checks = {"checked": 0, "aligned": 0, "mismatches": []}
     summary_checks = collections.defaultdict(lambda: {"checked": 0, "fact_aligned": 0, "rows_missing_fact": []})
+    card_checks = collections.defaultdict(lambda: {"checked": 0, "aligned": 0, "rows_missing_fact": []})
 
     for module, items in fired.items():
         for item in items:
@@ -645,12 +655,54 @@ def run(data_root: Path, *, render_cards: bool = True) -> Dict[str, Any]:
                 if str(facts.get("pkg") or "") not in summary_text or str(facts.get("version") or "") not in summary_text:
                     missing.append("package")
             elif module == "citic_daily":
-                if str(facts.get("date") or "") not in summary_text or str(facts.get("amount") or "") not in summary_text:
+                date_fact = str(facts.get("date") or "")
+                date_readable = (
+                    f"{date_fact[:4]}-{date_fact[4:6]}-{date_fact[6:8]}"
+                    if len(date_fact) == 8 else date_fact
+                )
+                if (date_fact not in summary_text and date_readable not in summary_text) or str(facts.get("amount") or "") not in summary_text:
                     missing.append("date_or_amount")
             if not missing:
                 check["fact_aligned"] += 1
             else:
                 check["rows_missing_fact"].append({"id": row["id"], "missing": missing})
+            # Deterministic gold-style card template checks.
+            card_text = str(route.get("card") or "")
+            card_check = card_checks[module]
+            card_check["checked"] += 1
+            card_missing: List[str] = []
+            if not card_text.startswith("**发件人** "):
+                card_missing.append("sender_block")
+            if module == "github_actions":
+                heading = (
+                    f"**{facts.get('workflow')} 运行失败**"
+                    if facts.get("pr") else f"**{facts.get('workflow')} 工作流运行失败**"
+                )
+                if heading not in card_text:
+                    card_missing.append("heading")
+                for key in ("repo", "commit"):
+                    if str(facts.get(key) or "") not in card_text:
+                        card_missing.append(key)
+                if facts.get("run_url") and str(facts["run_url"]) not in card_text:
+                    card_missing.append("run_url")
+            elif module == "verification_code":
+                if f"## `{facts.get('code')}`" not in card_text:
+                    card_missing.append("code_block")
+            elif module == "google_account":
+                if facts.get("google_type") == "new_signin" and facts.get("device") and str(facts["device"]) not in card_text:
+                    card_missing.append("device")
+                if facts.get("google_type") == "data_sharing" and facts.get("app") and str(facts["app"]) not in card_text:
+                    card_missing.append("app")
+            elif module == "npm_publish":
+                if str(facts.get("pkg") or "") not in card_text or str(facts.get("version") or "") not in card_text:
+                    card_missing.append("package")
+            elif module == "citic_daily":
+                if str(facts.get("amount") or "") not in card_text:
+                    card_missing.append("amount")
+            if not card_missing:
+                card_check["aligned"] += 1
+            else:
+                card_check["rows_missing_fact"].append({"id": row["id"], "missing": card_missing})
 
     summary["conformance"] = {
         "llm_rows_fired": sum(1 for items in fired.values() for x in items if classify_bucket(x["row"]) == "llm"),
@@ -671,6 +723,14 @@ def run(data_root: Path, *, render_cards: bool = True) -> Dict[str, Any]:
                 "rows_missing_fact": value["rows_missing_fact"][:10],
             }
             for name, value in sorted(summary_checks.items())
+        },
+        "card_template_checks": {
+            name: {
+                "checked": value["checked"],
+                "aligned": value["aligned"],
+                "rows_missing_fact": value["rows_missing_fact"][:10],
+            }
+            for name, value in sorted(card_checks.items())
         },
     }
 

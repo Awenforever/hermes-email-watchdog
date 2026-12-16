@@ -68,7 +68,10 @@ GITHUB_BODY = (
 
 GOOGLE_SIGNIN_BODY = (
     "[image: Google] A new sign-in on Windows user@example.test We noticed a new sign-in to your "
-    "Google Account on a Windows device. If this was you, you don\u2019t need to do anything."
+    "Google Account on a Windows device. If this was you, you don\u2019t need to do anything. "
+    "Check activity <https://accounts.google.com/AccountChooser?Email=user@example.test"
+    "&continue=https://myaccount.google.com/alert/nt/1> You can also see security activity at "
+    "https://myaccount.google.com/notifications"
 )
 GOOGLE_SIGNIN_COPY_BODY = (
     "This is a copy of a security alert sent to user@example.test. recovery@example.edu is the "
@@ -185,7 +188,8 @@ class FastPathFrameworkTests(unittest.TestCase):
             self.assertTrue(meta["ok"] and meta["schema_valid"])
             self.assertFalse(meta["llm_called"])
             self.assertEqual(meta["decision_source"], "fast_path")
-            self.assertEqual(meta["model"], f"fast_path:{module}")
+            self.assertEqual(meta["model"], "fastpath")
+            self.assertEqual(meta["fast_path"]["module"], module)
 
 
 class VerificationCodeModuleTests(unittest.TestCase):
@@ -336,8 +340,26 @@ class GitHubModuleTests(unittest.TestCase):
         self.assertFalse(decision["action"]["required"])
         self.assertFalse(decision["deadline"]["has_deadline"])
         summary = decision["notification"]["summary"]
-        for fact in ("owner/repo", "docs-check", "main", "27134a8", "23 秒", "check", "2 条注解"):
+        for fact in ("owner/repo", "docs-check", "main", "27134a8", "23.0 秒", "check", "2 条注解"):
             self.assertIn(fact, summary)
+        expected_sections = "\n".join([
+            "**docs-check 工作流运行失败**",
+            "",
+            "- 仓库：`owner/repo`",
+            "- 分支：`main`",
+            "- 提交：`27134a8`",
+            "- 耗时：23.0 秒",
+            "- 结果：`check` 作业失败，含 2 条注解",
+            "- 通过作业：`static`",
+            "",
+            "可查看运行结果以定位失败原因。",
+            "",
+            "**快捷操作**",
+            "- [查看运行结果](https://github.com/owner/repo/actions/runs/49584345053)",
+        ])
+        self.assertTrue(route["card"].startswith("**发件人** `notifications@github.com`"))
+        self.assertIn("**主题** `[owner/repo] Run failed: docs-check - main (27134a8)`", route["card"])
+        self.assertTrue(route["card"].endswith(expected_sections))
         self.assertEqual(route["facts"]["duration_seconds"], 23.0)
         self.assertEqual(route["facts"]["run_url"], "https://github.com/owner/repo/actions/runs/49584345053")
         self.assertEqual(route["facts"]["failed_jobs"], ["check"])
@@ -351,6 +373,10 @@ class GitHubModuleTests(unittest.TestCase):
         self.assertIn("Candidate Validation", summary)
         self.assertIn("f9fe256", summary)
         self.assertEqual(route["decision"]["importance"]["level"], "normal")
+        self.assertIn("**Candidate Validation 运行失败**", route["card"])
+        self.assertIn("仓库 `owner/repo` 的 `Candidate Validation` 工作流在 PR「fix: correct attribution」上运行失败。", route["card"])
+        self.assertIn("- 仓库：`owner/repo`", route["card"])
+        self.assertIn("- PR：fix: correct attribution", route["card"])
 
     def test_04_non_github_and_other_github_mail_fall_back(self):
         self.assertFalse(self._route(_email("[owner/repo] Run failed: docs-check - main (27134a8)", GITHUB_BODY, "other@example.test"))["matched"])
@@ -383,12 +409,21 @@ class GoogleModuleTests(unittest.TestCase):
         self.assertEqual(direct["decision"]["notification"]["content_mode"], "summary_only")
         self.assertEqual(direct["decision"]["risk"]["level"], "medium")
         self.assertIn("Windows", direct["decision"]["notification"]["summary"])
+        self.assertIn("**新登录提醒**", direct["card"])
+        self.assertIn("Google 账户在 **Windows** 设备上出现新的登录。", direct["card"])
+        self.assertIn(
+            "- [检查账户活动](https://accounts.google.com/AccountChooser?Email=user@example.test"
+            "&continue=https://myaccount.google.com/alert/nt/1)",
+            direct["card"],
+        )
+        self.assertIn("- [查看账户安全通知](https://myaccount.google.com/notifications)", direct["card"])
 
         copy = self._route("Security alert for user@example.test", GOOGLE_SIGNIN_COPY_BODY)
         self.assertTrue(copy["matched"])
         self.assertTrue(copy["facts"]["recovery_copy"])
         self.assertEqual(copy["facts"]["device"], "MI 8")
         self.assertIn("恢复邮箱", copy["decision"]["notification"]["summary"])
+        self.assertIn("Google 账户在 **MI 8** 设备上出现新的登录，这是发送至恢复邮箱的提醒副本。", copy["card"])
 
     def test_02_special_alert_types_follow_gold_modes(self):
         backup = self._route("Security alert", GOOGLE_BACKUP_BODY)
@@ -397,12 +432,14 @@ class GoogleModuleTests(unittest.TestCase):
         self.assertEqual(backup["decision"]["risk"]["level"], "high")
         self.assertEqual(backup["decision"]["notification"]["content_mode"], "summary_plus_original")
         self.assertEqual(backup["decision"]["notification"]["original_policy"], "excerpt")
+        self.assertIn("**两步验证备用码已生成**", backup["card"])
 
         app_pw = self._route("Security alert", GOOGLE_APP_PASSWORD_BODY)
         self.assertEqual(app_pw["facts"]["google_type"], "app_password")
         self.assertEqual(app_pw["decision"]["importance"]["level"], "normal")
         self.assertEqual(app_pw["decision"]["risk"]["level"], "high")
         self.assertEqual(app_pw["decision"]["notification"]["content_mode"], "summary_plus_original")
+        self.assertIn("**应用专用密码已创建**", app_pw["card"])
 
         grant = self._route("Security alert", GOOGLE_ACCESS_BODY)
         self.assertEqual(grant["facts"]["google_type"], "access_grant")
@@ -410,6 +447,8 @@ class GoogleModuleTests(unittest.TestCase):
         self.assertEqual(grant["decision"]["importance"]["level"], "high")
         self.assertEqual(grant["decision"]["risk"]["level"], "low")
         self.assertEqual(grant["decision"]["notification"]["content_mode"], "summary_plus_original")
+        self.assertIn("**第三方应用访问授权**", grant["card"])
+        self.assertIn("你已允许 **OpenAI** 访问部分 Google 账户数据", grant["card"])
 
         grant_copy = self._route("Security alert for user@example.test", GOOGLE_ACCESS_COPY_BODY)
         self.assertEqual(grant_copy["facts"]["google_type"], "access_grant")
@@ -424,6 +463,9 @@ class GoogleModuleTests(unittest.TestCase):
         self.assertEqual(route["decision"]["classification"]["category"], "account_security")
         self.assertEqual(route["decision"]["importance"]["level"], "low")
         self.assertEqual(route["decision"]["risk"]["level"], "none")
+        self.assertIn("**共享摘要**", route["card"])
+        self.assertIn("- 应用：`OKX-Android`", route["card"])
+        self.assertIn("- 共享时间：December 5 at 11:52 PM", route["card"])
 
     def test_04_unknown_alerts_and_support_mail_fall_back(self):
         self.assertFalse(self._route("Security alert", "A brand new alert type we have never seen before.")["matched"])
@@ -445,8 +487,12 @@ class NpmAndCiticModuleTests(unittest.TestCase):
         summary = decision["notification"]["summary"]
         self.assertIn("demo-pkg", summary)
         self.assertIn("1.2.3", summary)
-        self.assertIn("2026-11-07 06:06 UTC", summary)
+        self.assertIn("2026-11-07 06:06:53 UTC", summary)
         self.assertEqual(route["facts"]["shasum"][:8], "d55d81c8")
+        self.assertIn("**demo-pkg@1.2.3 已成功发布。**", route["card"])
+        self.assertIn("- 发布时间：2026-11-07 06:06:53 UTC（北京时间 14:06:53）", route["card"])
+        self.assertIn("- 发布来源 IP：`203.0.113.10`", route["card"])
+        self.assertIn("- 包校验值（shasum）：`d55d81c80ac19ef5f440ba2ff2e6ec99add663f0`", route["card"])
 
     def test_02_npm_scoped_package_and_non_publish_fallback(self):
         body = NPM_PUBLISH_BODY.replace("demo-pkg", "@scope/demo-pkg").replace("(1.2.3)", "(2.0.0)")
@@ -464,8 +510,10 @@ class NpmAndCiticModuleTests(unittest.TestCase):
         decision = route["decision"]
         self.assertEqual(decision["classification"]["category"], "invoice_receipt")
         self.assertEqual(decision["importance"]["level"], "low")
-        self.assertIn("20261022", decision["notification"]["summary"])
+        self.assertIn("2026-10-22", decision["notification"]["summary"])
         self.assertIn("CNY 204.17", decision["notification"]["summary"])
+        self.assertIn("**10月22日交易汇总**", route["card"])
+        self.assertIn("当日交易合计 **CNY 204.17**", route["card"])
         self.assertFalse(self._route(_email("每日交易助手", "unparseable body", "service@service.citiccard.com", account="163"))["matched"])
         self.assertFalse(self._route(_email("其他主题", CITIC_BODY, "service@service.citiccard.com", account="163"))["matched"])
 
@@ -589,12 +637,13 @@ class DeliveryIntegrationTests(unittest.TestCase):
         self.assertEqual(result["fast_path"]["module"], "verification_code")
         self.assertEqual(result["route_reasons"], ["fast_path:verification_code"])
         self.assertIn("🔐 验证码", result["notification_text"])
+        self.assertIn("**验证码**", result["notification_text"])
         self.assertIn("## `898176`", result["notification_text"])
         self.assertIn("紧急", result["notification_text"])
         self.assertIn("@原文", result["notification_text"])
         self.assertNotIn("@回复", result["notification_text"])
         self.assertEqual(result["semantic"]["decision_source"], "fast_path")
-        self.assertEqual(result["semantic"]["model"], "fast_path:verification_code")
+        self.assertEqual(result["semantic"]["model"], "fastpath")
         self.assertFalse(result["semantic"]["llm_called"])
         persist.assert_called_once()
         self.assertEqual(persist.call_args.kwargs["production_route"], "intelligent_v2")
@@ -620,7 +669,21 @@ class DeliveryIntegrationTests(unittest.TestCase):
         legacy.assert_not_called()
         self.assertEqual(result["status"], "pushed")
         self.assertEqual(result["fast_path"]["module"], "github_actions")
-        self.assertIn("docs-check", result["notification_text"])
+        text = result["notification_text"]
+        self.assertIn("### 📬 新邮件｜163", text)
+        self.assertIn("`普通` · `系统自动化通知`", text)
+        self.assertIn("**发件人** `notifications@github.com`", text)
+        self.assertIn("**主题** `[owner/repo] Run failed: docs-check - main (27134a8)`", text)
+        self.assertIn("**docs-check 工作流运行失败**", text)
+        self.assertIn("- 仓库：`owner/repo`", text)
+        self.assertIn("- 分支：`main`", text)
+        self.assertIn("- 提交：`27134a8`", text)
+        self.assertIn("- 耗时：23.0 秒", text)
+        self.assertIn("- 结果：`check` 作业失败，含 2 条注解", text)
+        self.assertIn("可查看运行结果以定位失败原因。", text)
+        self.assertIn("**快捷操作**", text)
+        self.assertIn("- [查看运行结果](https://github.com/owner/repo/actions/runs/49584345053)", text)
+        self.assertIn("> 引用本消息并：", text)
         persisted_analysis = m["_persist_delivery"].call_args.args[1]
         # A plain system_automation_notice would be suppressed by the default
         # policy; the terminal fast-path decision keeps the gold push behaviour.

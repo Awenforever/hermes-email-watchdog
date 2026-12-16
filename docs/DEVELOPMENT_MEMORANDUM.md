@@ -20,10 +20,13 @@ history. It is intentionally separate from the product README.
 - A fast-path match is a terminal decision: it replaces both the semantic
   model call and the editorial review, and its `notification.should_notify`
   is honoured directly by the delivery route (not re-derived by the
-  conservative suppression policy). Delivery must still render through the
-  canonical composer + card chrome + interaction guidance, persist
-  `decision_source="fast_path"` / `model="fast_path:<module>"`, and keep the
-  one-bubble-per-email and read-only mailbox invariants.
+  conservative suppression policy). Delivery must render the module's
+  deterministic gold-style card template (structured heading, bullet facts,
+  `快捷操作` links) under the canonical card chrome and interaction guidance,
+  persist `decision_source="fast_path"` / `model="fastpath"`, and keep the
+  one-bubble-per-email and read-only mailbox invariants. Fast-path cards never
+  fall back to a generic "邮件摘要" paragraph card when the module provides a
+  template.
 - Fast-path decisions own only fields with deterministic gold: category,
   content_mode, should_notify, action/deadline/risk/attachments/reminders
   policy values and fact-preserving template summaries. Where historical

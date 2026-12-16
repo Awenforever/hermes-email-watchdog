@@ -9,6 +9,7 @@ importance vary in the historical gold and need semantic judgment.
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Mapping, Optional
 
 import email_fast_path
@@ -24,7 +25,8 @@ _BODY_RE = re.compile(
     r"(?P<published>\S+) from (?P<ip>\S+)\."
 )
 _SHASUM_RE = re.compile(r"shasum of this package is (?P<sha>[0-9a-f]{40})", re.I)
-_TIME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})")
+_UTC_RE = re.compile(r"^(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})T(?P<hour>\d{2}):(?P<minute>\d{2}):(?P<second>\d{2})")
+_BEIJING = timezone(timedelta(hours=8))
 
 
 def _sender_address(email: Mapping[str, Any]) -> str:
@@ -35,11 +37,30 @@ def _sender_address(email: Mapping[str, Any]) -> str:
     return raw.strip().lower()
 
 
-def _time_text(value: str) -> str:
-    match = _TIME_RE.match(str(value or ""))
+def _time_texts(value: str) -> Dict[str, str]:
+    """Return UTC and Beijing renderings for an ISO-8601 publish timestamp."""
+    raw = str(value or "").strip()
+    match = _UTC_RE.match(raw)
     if not match:
-        return str(value or "")[:40]
-    return f"{match.group(1)} {match.group(2)} UTC"
+        return {"utc": raw[:40], "beijing": ""}
+    utc_text = (
+        f"{match.group('year')}-{match.group('month')}-{match.group('day')} "
+        f"{match.group('hour')}:{match.group('minute')}:{match.group('second')} UTC"
+    )
+    try:
+        moment = datetime(
+            int(match.group("year")), int(match.group("month")), int(match.group("day")),
+            int(match.group("hour")), int(match.group("minute")), int(match.group("second")),
+            tzinfo=timezone.utc,
+        )
+        beijing = moment.astimezone(_BEIJING).strftime("%H:%M:%S")
+    except ValueError:
+        beijing = ""
+    return {"utc": utc_text, "beijing": beijing}
+
+
+def _time_text(value: str) -> str:
+    return _time_texts(value)["utc"]
 
 
 def evaluate(
@@ -63,27 +84,33 @@ def evaluate(
     version = match.group("version").strip()
     body = str(email.get("body") or email.get("body_plain") or email.get("text") or "")
     published = ""
+    source_ip = ""
     shasum = ""
     body_match = _BODY_RE.search(body)
     if body_match:
         body_pkg = body_match.group("pkg").strip()
         body_version = body_match.group("version").strip()
-        if body_pkg == pkg and body_version == version:
-            published = body_match.group("published").strip()
-        elif body_pkg == pkg:
+        if body_pkg == pkg:
             version = body_version
             published = body_match.group("published").strip()
+            source_ip = body_match.group("ip").strip()
     shasum_match = _SHASUM_RE.search(body)
     if shasum_match and body_match:
         shasum = shasum_match.group("sha")
+    times = _time_texts(published) if published else {"utc": "", "beijing": ""}
     detail = []
-    if published:
-        detail.append(f"发布时间 {_time_text(published)}")
+    if times["utc"]:
+        when = times["utc"] + (f"（北京时间 {times['beijing']}）" if times["beijing"] else "")
+        detail.append(f"发布时间 {when}")
+    if source_ip:
+        detail.append(f"发布来源 IP：`{source_ip}`")
     if shasum:
-        detail.append(f"shasum {shasum[:16]}…")
+        detail.append(f"包校验值（shasum）：`{shasum}`")
     summary = f"npm 通知：包 {pkg} {version} 已成功发布"
-    if detail:
-        summary += "（" + "，".join(detail) + "）"
+    if times["utc"]:
+        summary += f"，发布时间 {_time_text(published)}"
+    if shasum:
+        summary += f"，shasum {shasum[:16]}…"
     summary += "；无需收件人操作。"
     decision = email_fast_path.decision_draft(
         message_key=str(context.get("message_key") or ""),
@@ -98,15 +125,26 @@ def evaluate(
         risk_level="none",
         source_fields=["subject", "body", "sender"],
     )
+    card_lines = [f"**{pkg}@{version} 已成功发布。**", ""]
+    if times["utc"]:
+        beijing = f"（北京时间 {times['beijing']}）" if times["beijing"] else ""
+        card_lines.append(f"- 发布时间：{times['utc']}{beijing}")
+    if source_ip:
+        card_lines.append(f"- 发布来源 IP：`{source_ip}`")
+    if shasum:
+        card_lines.append(f"- 包校验值（shasum）：`{shasum}`")
+    card_lines.extend(["", "本邮件为自动发布确认，无需收件人操作。"])
     return {
         "module": NAME,
         "version": VERSION,
         "confidence": 0.98,
         "decision": decision,
+        "card": email_fast_path.card_body(email, "\n".join(card_lines)),
         "facts": {
             "pkg": pkg,
             "version": version,
             "published_at": published,
+            "source_ip": source_ip,
             "shasum": shasum,
         },
         "reasons": [

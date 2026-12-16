@@ -53,8 +53,10 @@ def evaluate(
         return None
     date_text = match.group("date")
     amount = match.group("amount")
+    month_day = f"{int(date_text[4:6])}月{int(date_text[6:8])}日"
+    readable_date = f"{date_text[0:4]}-{date_text[4:6]}-{date_text[6:8]}"
     summary = (
-        f"中信银行信用卡每日交易汇总：{date_text} 交易汇总金额 CNY {amount}，"
+        f"中信银行信用卡每日交易汇总：{readable_date} 交易汇总金额 CNY {amount}，"
         "可点击链接查询具体交易明细。"
     )
     decision = email_fast_path.decision_draft(
@@ -70,11 +72,19 @@ def evaluate(
         risk_level="none",
         source_fields=["subject", "body", "sender"],
     )
+    card_lines = [
+        f"**{month_day}交易汇总**",
+        "",
+        f"中信银行信用卡中心每日交易汇总：{readable_date} 当日交易合计 **CNY {amount}**。",
+        "",
+        "可打开交易明细页面核对具体消费记录。",
+    ]
     return {
         "module": NAME,
         "version": VERSION,
         "confidence": 0.97,
         "decision": decision,
+        "card": email_fast_path.card_body(email, "\n".join(card_lines)),
         "facts": {"date": date_text, "amount": amount},
         "reasons": ["sender:service@service.citiccard.com", "subject:每日交易助手", "body_parsed"],
     }
