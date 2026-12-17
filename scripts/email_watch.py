@@ -1686,6 +1686,20 @@ def _deliver_and_notify(job):
 
 
 
+def _is_transient_direct_imap_error(exc):
+    """True when a direct-IMAP failure is a transport/TLS blip.
+
+    Falling back to the himalaya CLI after such a failure only opens more
+    IMAP sessions against the same endpoint (each himalaya invocation charges
+    the hourly login budget), which is how a tunnel outage drained the Gmail
+    60/h budget. Callers should surface the failure instead of falling back.
+    """
+    text = str(exc or "").lower()
+    if not text:
+        return False
+    return any(marker in text for marker in _TRANSIENT_FAILURE_MARKERS)
+
+
 def check_account(acct, pushed_count=None):
     """Check one account for new emails. Returns list of notification strings."""
     alerts = []
@@ -1715,13 +1729,18 @@ def check_account(acct, pushed_count=None):
         except Exception as exc:
             if HAS_IMAP_SESSION and isinstance(exc, getattr(email_imap_session, 'ImapThrottled', ())):
                 raise
+            transient_direct = _is_transient_direct_imap_error(exc)
             try:
                 import logging
                 logging.getLogger(__name__).warning(
-                    'Hermes Email Watchdog: %s direct imap failed (%r); falling back to himalaya', acct_name, exc
+                    'Hermes Email Watchdog: %s direct imap failed (%r); %s', acct_name, exc,
+                    'not falling back to himalaya (transient transport failure)'
+                    if transient_direct else 'falling back to himalaya',
                 )
             except Exception:
                 pass
+            if transient_direct:
+                raise
             session = None
             envelopes = list_himalaya_backfill(
                 hconfig, seen, f"{acct_name}:", account=acct_alias,

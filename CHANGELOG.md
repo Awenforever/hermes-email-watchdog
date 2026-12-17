@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.25.1 - 2026-12-17
+
+Don't burn the himalaya login budget when the direct IMAP transport itself is down.
+
+- When a direct-IMAP account fails with a transient transport/TLS error
+  (`SSL: UNEXPECTED_EOF_WHILE_READING`, timeout, connection reset/refused,
+  tls handshake eof, stream error, etc.), `check_account` now surfaces the
+  failure instead of immediately falling back to the himalaya CLI on the
+  same endpoint. Each himalaya invocation charges the hourly login budget;
+  during the 2026-12-16 Gmail tunnel outage the fallback retried twice per
+  scan and drained the 60/h budget, preventing automatic reconnect once the
+  tunnel recovered. Non-transient direct-IMAP errors still fall back.
+- New `tests/test_email_direct_imap_fallback.py` (added to the CI matrix,
+  count 25) covers the transient skip, the non-transient fallback, and the
+  classifier.
+
 ## 0.25.0 - 2026-12-16
 
 Sender-agnostic verification-code fast path (content-anchored, zero gold errors).
