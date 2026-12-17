@@ -3,6 +3,18 @@
 This document records non-negotiable engineering invariants and regression
 history. It is intentionally separate from the product README.
 
+## 2026-12-17 — Direct-IMAP transient failure must not double-spend login budget (0.25.1)
+
+- When a direct-IMAP account raises a transient transport/TLS error
+  (`SSL: UNEXPECTED_EOF_WHILE_READING`, timeout, reset/refused, tls handshake
+  eof, stream error, …), `email_watch.check_account` surfaces the failure to
+  the existing per-account failure debounce/alert path and does NOT fall back
+  to the himalaya CLI on the same endpoint. Each himalaya invocation charges
+  `login_budget.json`; the 2026-12-16 Gmail tunnel outage showed the fallback
+  burning 2 logins per scan (60/h exhausted) and blocking automatic reconnect
+  after the tunnel recovered. Non-transient direct-IMAP errors keep the
+  himalaya fallback. Covered by `tests/test_email_direct_imap_fallback.py`.
+
 ## 2026-12-16 — Agently credential keepalive is owned by the watchdog (0.24.0)
 
 - The watchdog hook loop owns periodic Agently OAuth keepalive
