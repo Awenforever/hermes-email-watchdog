@@ -3,6 +3,13 @@
 This document records non-negotiable engineering invariants and regression
 history. It is intentionally separate from the product README.
 
+## 2026-12-18 — Agently keepalive must preflight ownership and retry fast (0.26.0)
+
+- The watchdog owns Agently OAuth keepalive (`email_agently_keepalive.tick`), default 12h refresh for canonical workspace `hermes`. It was present and working, but a 2026-12-17 verification ran `docker exec ... agently-cli +me` as the container default `root`; `+me` auto-refreshed and rewrote `bootstrap_token.enc` as `root:root 0600`. The gateway runs as `hermes` (uid 10000); keepalive then got `credential_store_unwritable` (permission denied) on 2026-12-17 22:41 and 2026-12-18 10:42. Because failures retried only after 12h and permission errors were treated as generic transient failures (2 consecutive), the alert did not fire until 10:42, and the refresh token subsequently failed with `invalid_grant` (user completed a new OAuth login on 2026-12-18 22:16).
+- Invariants: every tick (watchdog scans about every 45s) runs a cheap local `inspect_store` preflight (stat ownership/mode and read/write access only; never reads token content or makes network calls). If existing canonical paths are owned by another uid than the current process or are not accessible, do not invoke `agently-cli`; record `credential_store_unwritable`/`ownership_drift` and alert immediately once per failure cycle. This also refuses a root-forced manual tick against a `hermes`-owned store.
+- Scheduling: after any failure, `_is_due` retries after `retry_minutes` (default 15, range 1–240) instead of `interval_hours`; a fixed local ownership/permission issue retries on the next scan. `invalid_grant`, `credential_store_unwritable` and `ownership_drift` alert immediately (edge-triggered); transient timeout/transport errors still need two consecutive failures. Success clears `alert_id` and `consecutive_failures`; recovery sends no separate notification.
+- Operational rule: run every `agently-cli` command (`auth login`, `auth refresh`, `+me`, even `auth status`) as the service user with its canonical HOME/workspace (container: `docker exec -u hermes -e HOME=/opt/data -e AGENTLY_WORKSPACE=hermes ...`). `auth status` only reports stored fields and can be a false positive; use real `auth refresh`/`+me` for validation. Never keep parallel writable credential stores; only `hermes` is canonical.
+
 ## 2026-12-17 — Direct-IMAP transient failure must not double-spend login budget (0.25.1)
 
 - When a direct-IMAP account raises a transient transport/TLS error

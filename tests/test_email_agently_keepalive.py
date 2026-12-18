@@ -64,6 +64,7 @@ class KeepaliveSettingsTests(unittest.TestCase):
         self.assertTrue(cfg["enabled"])
         self.assertEqual(12.0, cfg["interval_hours"])
         self.assertEqual(30.0, cfg["timeout_seconds"])
+        self.assertEqual(15.0, cfg["retry_minutes"])
         self.assertEqual(["hermes"], cfg["workspaces"])
         self.assertTrue(cfg["alert_on_failure"])
 
@@ -76,6 +77,8 @@ class KeepaliveSettingsTests(unittest.TestCase):
         template = json.loads((ROOT / "references" / "email_watchdog_config.template.json").read_text(encoding="utf-8"))
         self.assertEqual(block["workspaces"], template["agently_keepalive"]["workspaces"])
         self.assertEqual(block["interval_hours"], template["agently_keepalive"]["interval_hours"])
+        self.assertEqual(block["retry_minutes"], template["agently_keepalive"]["retry_minutes"])
+        self.assertEqual(15, block["retry_minutes"])
 
     def test_overrides_are_normalized(self):
         cfg = keepalive.settings({
@@ -83,6 +86,7 @@ class KeepaliveSettingsTests(unittest.TestCase):
                 "enabled": "false",
                 "interval_hours": "0.5",
                 "timeout_seconds": 999,
+                "retry_minutes": "5",
                 "workspaces": "hermes, default, hermes, ",
                 "alert_on_failure": "off",
                 "cli": " /opt/bin/agently-cli ",
@@ -91,14 +95,16 @@ class KeepaliveSettingsTests(unittest.TestCase):
         self.assertFalse(cfg["enabled"])
         self.assertEqual(0.5, cfg["interval_hours"])
         self.assertEqual(120.0, cfg["timeout_seconds"])
+        self.assertEqual(5.0, cfg["retry_minutes"])
         self.assertEqual(["hermes", "default"], cfg["workspaces"])
         self.assertFalse(cfg["alert_on_failure"])
         self.assertEqual("/opt/bin/agently-cli", cfg["cli"])
 
     def test_garbage_values_fall_back(self):
-        cfg = keepalive.settings({"agently_keepalive": {"interval_hours": "nope", "timeout_seconds": 1, "workspaces": []}})
+        cfg = keepalive.settings({"agently_keepalive": {"interval_hours": "nope", "timeout_seconds": 1, "retry_minutes": "nope", "workspaces": []}})
         self.assertEqual(12.0, cfg["interval_hours"])
         self.assertEqual(5.0, cfg["timeout_seconds"])
+        self.assertEqual(15.0, cfg["retry_minutes"])
         self.assertEqual([], cfg["workspaces"])
 
 
@@ -147,12 +153,68 @@ class RefreshStoreTests(unittest.TestCase):
         self.assertNotIn("abcdef123", result["error"])
         self.assertNotIn("zzz999", result["error"])
 
+    def test_credential_store_unwritable_is_definitive_status(self):
+        runner = FakeRunner([_proc(_error_payload("credential_store_unwritable", "failed to read stored token: open /opt/data/bootstrap_token.enc: permission denied"))])
+        result = keepalive.refresh_store("hermes", "agently-cli", runner=runner)
+        self.assertEqual("credential_store_unwritable", result["status"])
+        self.assertEqual("credential_store_unwritable", result["error_type"])
+
     def test_error_message_redacts_tokens(self):
         runner = FakeRunner([_proc(_error_payload("server_error", "bad token=super-secret-value"))])
         result = keepalive.refresh_store("default", "agently-cli", runner=runner)
         self.assertEqual("error", result["status"])
         self.assertNotIn("super-secret-value", result["error"])
         self.assertIn("<redacted>", result["error"])
+
+
+def _write_fake_store(home, workspace="hermes"):
+    root = Path(home)
+    share = root / ".local" / "share" / "agently-cli"
+    ws_share = share / "agents" / workspace
+    cfg = root / ".agently-cli"
+    ws_cfg = cfg / "agents" / workspace
+    ws_share.mkdir(parents=True, exist_ok=True)
+    ws_cfg.mkdir(parents=True, exist_ok=True)
+    for path in (share / "master.key", ws_share / "master.key", ws_share / "bootstrap_token.enc", ws_cfg / "config.json", ws_cfg / "update-state.json"):
+        path.write_text("TOPSECRET-NOT-A-REAL-TOKEN", encoding="utf-8")
+    return root
+
+
+class StorePreflightTests(unittest.TestCase):
+    def test_missing_store_is_silent(self):
+        with tempfile.TemporaryDirectory() as td:
+            self.assertIsNone(keepalive.inspect_store("hermes", base_env={"HOME": str(Path(td) / "empty")}, expected_uid=12345))
+
+    def test_healthy_store_matches_owner(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = _write_fake_store(Path(td) / "home")
+            owner = (home / ".local/share/agently-cli/agents/hermes/bootstrap_token.enc").stat().st_uid
+            self.assertIsNone(keepalive.inspect_store("hermes", base_env={"HOME": str(home)}, expected_uid=owner))
+
+    def test_ownership_drift_reports_path_without_token_content(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = _write_fake_store(Path(td) / "home")
+            token = home / ".local/share/agently-cli/agents/hermes/bootstrap_token.enc"
+            owner = token.stat().st_uid
+            result = keepalive.inspect_store("hermes", base_env={"HOME": str(home)}, expected_uid=owner + 1000)
+            self.assertIsNotNone(result)
+            self.assertEqual("credential_store_unwritable", result["status"])
+            self.assertEqual("ownership_drift", result["error_type"])
+            self.assertIn("bootstrap_token.enc", result["error"])
+            self.assertIn("ownership must match the process user", result["error"])
+            self.assertIn("current process uid=", result["error"])
+            self.assertNotIn("TOPSECRET", result["error"])
+
+    def test_unwritable_store_is_classified(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = _write_fake_store(Path(td) / "home")
+            token = home / ".local/share/agently-cli/agents/hermes/bootstrap_token.enc"
+            owner = token.stat().st_uid
+            with mock.patch.object(keepalive.os, "access", return_value=False):
+                result = keepalive.inspect_store("hermes", base_env={"HOME": str(home)}, expected_uid=owner)
+            self.assertEqual("credential_store_unwritable", result["status"])
+            self.assertEqual("credential_store_unwritable", result["error_type"])
+            self.assertIn("not readable/writable", result["error"])
 
 
 class TickTests(unittest.TestCase):
@@ -280,6 +342,99 @@ class TickTests(unittest.TestCase):
 
             result3, _ = self._tick(td, [_proc(_ok_payload()), timeout], now=base + timedelta(hours=24))
             self.assertEqual([], result3["alerts"])
+
+    def test_preflight_refuses_mismatched_owner_without_cli_call(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = _write_fake_store(Path(td) / "home")
+            cfg = self._config(workspaces=["hermes"])
+            runner = FakeRunner([])
+            t0 = datetime(2026, 12, 18, 22, 0, tzinfo=timezone(timedelta(hours=8)))
+            with mock.patch.object(keepalive, "_current_uid", return_value=10000), \
+                 mock.patch.object(keepalive, "_resolve_cli", return_value=cfg["agently_keepalive"]["cli"]):
+                result = keepalive.tick(cfg, state_path=Path(td) / "state.json", now=t0, runner=runner, base_env={"HOME": str(home)})
+            self.assertTrue(result["ran"])
+            self.assertEqual("store_preflight_failed", result["reason"])
+            self.assertEqual([], runner.calls)
+            self.assertEqual(1, len(result["alerts"]))
+            alert = result["alerts"][0]
+            self.assertEqual("ownership_drift", alert["metadata"]["error_type"])
+            self.assertIn("bootstrap_token.enc", alert["text"])
+            self.assertIn("ownership must match the process user", alert["text"])
+            self.assertIn("不要以 root 运行 agently-cli", alert["text"])
+            self.assertNotIn("TOPSECRET", alert["text"])
+            self.assertEqual("attention", result["summary"]["last_result"])
+            self.assertEqual("credential_store_unwritable", result["summary"]["stores"]["hermes"]["status"])
+
+    def test_preflight_detects_new_drift_between_interval_scans(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = _write_fake_store(Path(td) / "home")
+            token = home / ".local/share/agently-cli/agents/hermes/bootstrap_token.enc"
+            owner = token.stat().st_uid
+            cfg = self._config(workspaces=["hermes"])
+            t0 = datetime(2026, 12, 18, 22, 0, tzinfo=timezone(timedelta(hours=8)))
+            state_path = Path(td) / "state.json"
+            with mock.patch.object(keepalive, "_current_uid", return_value=owner), \
+                 mock.patch.object(keepalive, "_resolve_cli", return_value=cfg["agently_keepalive"]["cli"]):
+                healthy = keepalive.tick(cfg, state_path=state_path, now=t0, runner=FakeRunner([_proc(_ok_payload())]), base_env={"HOME": str(home)})
+                self.assertEqual("ok", healthy["summary"]["last_result"])
+                drifted_at = t0 + timedelta(minutes=1)
+                with mock.patch.object(keepalive, "_current_uid", return_value=owner + 1000):
+                    drift = keepalive.tick(cfg, state_path=state_path, now=drifted_at, runner=FakeRunner([]), base_env={"HOME": str(home)})
+                    self.assertTrue(drift["ran"])
+                    self.assertEqual("store_preflight_failed", drift["reason"])
+                    self.assertEqual(1, len(drift["alerts"]))
+                    self.assertEqual("attention", drift["summary"]["last_result"])
+                    again = keepalive.tick(cfg, state_path=state_path, now=drifted_at + timedelta(minutes=1), runner=FakeRunner([]), base_env={"HOME": str(home)})
+                    self.assertFalse(again["ran"])
+                    self.assertEqual("not_due", again["reason"])
+                    self.assertEqual([], again["alerts"])
+                    state = json.loads(state_path.read_text(encoding="utf-8"))
+                    self.assertEqual("2026-12-18T22:01:00+08:00", state["last_tick_at"])
+
+    def test_failure_retries_after_retry_minutes_not_full_interval(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = self._config(workspaces=["hermes"])
+            base = datetime(2026, 12, 18, 22, 0, tzinfo=timezone(timedelta(hours=8)))
+            state_path = Path(td) / "state.json"
+            fail = _proc(_error_payload("invalid_grant", "refresh token is invalid or expired"))
+            result, runner = self._tick(td, [fail], now=base, cfg={"workspaces": ["hermes"]})
+            self.assertEqual(1, len(result["alerts"]))
+            self.assertEqual(1, len(runner.calls))
+            early, early_runner = self._tick(td, [], now=base + timedelta(minutes=14), cfg={"workspaces": ["hermes"]})
+            self.assertFalse(early["ran"])
+            self.assertEqual("not_due", early["reason"])
+            self.assertEqual([], early_runner.calls)
+            retry, retry_runner = self._tick(td, [fail], now=base + timedelta(minutes=15), cfg={"workspaces": ["hermes"]})
+            self.assertTrue(retry["ran"])
+            self.assertEqual(1, len(retry_runner.calls))
+            self.assertEqual([], retry["alerts"])
+            self.assertEqual("attention", retry["summary"]["last_result"])
+            ok, ok_runner = self._tick(td, [_proc(_ok_payload())], now=base + timedelta(minutes=30), cfg={"workspaces": ["hermes"]})
+            self.assertTrue(ok["ran"])
+            self.assertEqual(1, len(ok_runner.calls))
+            self.assertEqual("ok", ok["summary"]["last_result"])
+
+    def test_fixed_ownership_retries_immediately(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = _write_fake_store(Path(td) / "home")
+            token = home / ".local/share/agently-cli/agents/hermes/bootstrap_token.enc"
+            owner = token.stat().st_uid
+            cfg = self._config(workspaces=["hermes"])
+            t0 = datetime(2026, 12, 18, 22, 0, tzinfo=timezone(timedelta(hours=8)))
+            state_path = Path(td) / "state.json"
+            with mock.patch.object(keepalive, "_current_uid", return_value=owner + 1000), \
+                 mock.patch.object(keepalive, "_resolve_cli", return_value=cfg["agently_keepalive"]["cli"]):
+                failed = keepalive.tick(cfg, state_path=state_path, now=t0, runner=FakeRunner([]), base_env={"HOME": str(home)})
+            self.assertEqual("attention", failed["summary"]["last_result"])
+            fixed_runner = FakeRunner([_proc(_ok_payload())])
+            with mock.patch.object(keepalive, "_current_uid", return_value=owner), \
+                 mock.patch.object(keepalive, "_resolve_cli", return_value=cfg["agently_keepalive"]["cli"]):
+                recovered = keepalive.tick(cfg, state_path=state_path, now=t0 + timedelta(minutes=2), runner=fixed_runner, base_env={"HOME": str(home)})
+            self.assertTrue(recovered["ran"])
+            self.assertEqual("refreshed", recovered["reason"])
+            self.assertEqual(1, len(fixed_runner.calls))
+            self.assertEqual([], recovered["alerts"])
+            self.assertEqual("ok", recovered["summary"]["last_result"])
 
     def test_disabled_tick_does_nothing(self):
         with tempfile.TemporaryDirectory() as td:

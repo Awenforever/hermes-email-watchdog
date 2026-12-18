@@ -48,9 +48,13 @@ Email Watchdog 以只读方式持续理解新邮件。它不是机械地“总�
 
 配置项 `notification.fast_path` 默认 `{"enabled": true, "modules": {}}`；如需回到全量模型路径，把 `enabled` 设为 `false`，或把 `modules.<模块名>` 设为 `false` 单独关闭某个模块。金标回归结果与字段归属见 [docs/FAST_PATH.md](docs/FAST_PATH.md)。
 
-### Agently 凭据周期性保活（0.24.0 起）
+### Agently 凭据周期性保活与属主守护（0.24.0 起；0.26.0 加固）
 
-运行环境装有 `agently-cli` 时，watchdog 会在主循环里按 `agently_keepalive.interval_hours`（默认 12 小时）对配置的 workspace（默认 `hermes`，即 Hermes 周报等共用的规范 workspace）强制执行 `agently-cli auth refresh`，并把每个 workspace 的状态与到期时间写入 `agently_keepalive.json`（同样汇总进 `status.json`）。CLI 不存在或某个 workspace 从未登录时静默跳过；`invalid_grant` 或健康凭据丢失会立即通过通知 outbox 发一条告警（同一失败周期只发一次，恢复后自动清除），超时/网络类错误连续两次才告警。配置项 `agently_keepalive` 支持 `enabled`、`interval_hours`、`timeout_seconds`、`workspaces`、`alert_on_failure`、`cli`。
+运行环境装有 `agently-cli` 时，watchdog 会按 `agently_keepalive.interval_hours`（默认 12 小时）对配置的 workspace（默认 `hermes`，规范统一凭据库）执行 `agently-cli auth refresh`，并将状态/到期时间写入 `agently_keepalive.json`（也汇总进 `status.json`）。**每次 watchdog 扫描（约 45 秒）还会做一次无网络的本地凭据库预检**：检查规范路径（`~/.local/share/agently-cli`、`~/.agently-cli` 及 `agents/<workspace>/`）的属主与读写权限；发现属主漂移（典型原因：以默认 root 运行了 `docker exec ... agently-cli +me`，该命令会自动刷新并把加密令牌文件改写为 `root:root 0600`）或当前进程 uid 与已有凭据库属主不一致时，**不调用 CLI**，立即经 outbox 发一次边沿告警（含路径/uid/修复提示），避免继续写坏或空等 12 小时。
+
+任何失败后按 `retry_minutes`（默认 15 分钟，范围 1–240）重试，不再等完整 `interval_hours`；本地属主/权限问题一旦修复，下一次扫描会立即重试。`invalid_grant` 或凭据库属主/权限错误即时告警（同一失败周期一次）；缺失 CLI 或 workspace 从未登录时静默；超时/网络类错误连续两次失败才告警；恢复后自动清除告警状态（不另发恢复通知）。告警与状态从不包含令牌值。
+
+**安全用法**：容器内调用 Agently CLI 必须使用运行 Hermes 的服务用户，例如 `docker exec -u hermes -e HOME=/opt/data -e AGENTLY_WORKSPACE=hermes hermes-v0213-gateway agently-cli ...`；不要以默认 root 运行任何 `agently-cli` 子命令（包括 `+me`、`auth status`）。`auth status` 只是磁盘字段，可能假阳性；保活与验收以真实 `auth refresh` / `+me` 为准。配置项：`agently_keepalive` 支持 `enabled`、`interval_hours`、`timeout_seconds`、`retry_minutes`、`workspaces`、`alert_on_failure`、`cli`。
 
 ## 让 Hermes 帮你安装
 
