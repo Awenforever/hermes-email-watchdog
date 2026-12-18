@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Fast-path module: GitHub Actions failure notifications.
+"""Fast-path module: GitHub Actions failure notifications (silent since 0.26.1).
+
+Operator policy (2026-12-18): GitHub Actions run-failed mails are recorded for
+read-only audit but must never be pushed. The deterministic decision keeps the
+full classification/summary/card for audit and gold tooling, with
+``notification.should_notify=False``; the delivery layer also applies the same
+suppression by sender+subject even when fast path is disabled or an LLM route
+was used, so these notifications stay silent.
 
 Covers the ``notifications@github.com`` family whose subject is
 ``[owner/repo] Run failed: <workflow> - <branch> (<sha>)`` or
@@ -18,7 +25,7 @@ from typing import Any, Dict, List, Mapping, Optional
 import email_fast_path
 
 NAME = "github_actions"
-VERSION = "1"
+VERSION = "2"
 MARKER = "EMAIL_WATCHDOG_FAST_PATH_GITHUB_V1"
 
 SENDER = "notifications@github.com"
@@ -39,6 +46,21 @@ def _sender_address(email: Mapping[str, Any]) -> str:
     if match:
         raw = match.group(1)
     return raw.strip().lower()
+
+
+def is_run_failed_notification(email: Mapping[str, Any]) -> bool:
+    """True for a GitHub Actions run-failed mail (sender + subject only).
+
+    Unlike ``evaluate`` this ignores attachments and fast-path availability so
+    the delivery layer can silence such mails on every route; callers never
+    need to inspect the body. Non-failure GitHub notifications (PR comments,
+    reviews, successful runs) and other senders do not match.
+    """
+    email = dict(email or {})
+    if _sender_address(email) != SENDER:
+        return False
+    subject = str(email.get("subject") or "").strip()
+    return parse_subject(subject) is not None
 
 
 def parse_subject(subject: str) -> Optional[Dict[str, Any]]:
@@ -259,7 +281,7 @@ def evaluate(
         importance_reason="fast-path policy: routine failing GitHub Actions notification",
         summary=summary,
         content_mode="summary_only",
-        should_notify=True,
+        should_notify=False,
         risk_level="none",
         source_fields=["subject", "body", "sender"],
     )
@@ -284,5 +306,5 @@ def evaluate(
             "run_url": str(parsed_body.get("run_url") or ""),
             "body_parsed": bool(parsed_body.get("repository") or parsed_body.get("jobs")),
         },
-        "reasons": ["sender:notifications@github.com", "subject:run_failed", "body_parsed" if parsed_body.get("jobs") else "subject_only"],
+        "reasons": ["sender:notifications@github.com", "subject:run_failed", "body_parsed" if parsed_body.get("jobs") else "subject_only", "policy:silent_no_push"],
     }

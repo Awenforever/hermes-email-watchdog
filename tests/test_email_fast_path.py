@@ -388,7 +388,7 @@ class GitHubModuleTests(unittest.TestCase):
         self.assertEqual(decision["classification"]["category"], "system_automation_notice")
         self.assertEqual(decision["importance"]["level"], "normal")
         self.assertEqual(decision["notification"]["content_mode"], "summary_only")
-        self.assertTrue(decision["notification"]["should_notify"])
+        self.assertFalse(decision["notification"]["should_notify"])
         self.assertFalse(decision["action"]["required"])
         self.assertFalse(decision["deadline"]["has_deadline"])
         summary = decision["notification"]["summary"]
@@ -444,6 +444,18 @@ class GitHubModuleTests(unittest.TestCase):
         summary = route["decision"]["notification"]["summary"]
         self.assertIn("owner/repo", summary)
         self.assertNotIn("someone/else", summary)
+
+
+    def test_06_is_run_failed_notification_matches_sender_and_subject_only(self):
+        base = _email("[owner/repo] Run failed: docs-check - main (27134a8)", GITHUB_BODY, "notifications@github.com", account="163")
+        self.assertTrue(email_fast_path_github.is_run_failed_notification(base))
+        with_attachment = _email("[owner/repo] Run failed: docs-check - main (27134a8)", GITHUB_BODY, "notifications@github.com", account="163")
+        with_attachment["attachments"] = [{"filename": "log.txt"}]
+        with_attachment["has_attachments"] = True
+        self.assertTrue(email_fast_path_github.is_run_failed_notification(with_attachment))
+        self.assertTrue(email_fast_path_github.is_run_failed_notification(_email("[owner/repo] PR run failed: Candidate Validation - fix (f9fe256)", "", "notifications@github.com")))
+        self.assertFalse(email_fast_path_github.is_run_failed_notification(_email("[owner/repo] Run failed: docs-check - main (27134a8)", GITHUB_BODY, "other@example.test")))
+        self.assertFalse(email_fast_path_github.is_run_failed_notification(_email("Re: [owner/repo] CI failure discussion", "body", "notifications@github.com")))
 
 
 class GoogleModuleTests(unittest.TestCase):
@@ -706,7 +718,7 @@ class DeliveryIntegrationTests(unittest.TestCase):
         self.assertEqual(persisted_analysis["fast_path_module"], "verification_code")
         self.assertTrue(persisted_analysis["should_notify"])
 
-    def test_02_github_fast_path_honours_should_notify(self):
+    def test_02_github_fast_path_silences_run_failed(self):
         email = _email("[owner/repo] Run failed: docs-check - main (27134a8)", GITHUB_BODY, "notifications@github.com", account="163")
         with self._common() as m, \
              mock.patch("importlib.reload", side_effect=lambda mod: mod), \
@@ -714,32 +726,62 @@ class DeliveryIntegrationTests(unittest.TestCase):
              mock.patch("email_semantic_engine.persist_production_observation", return_value={"ok": True}), \
              mock.patch.object(email_delivery, "_ew_v4_original_deliver_email") as legacy:
             m["production_route_enabled"].return_value = True
-            m["download_attachments"].return_value = []
-            m["upsert_schedule"].return_value = []
-            m["install_reminder_cron"].return_value = []
             result = email_delivery.deliver_email(email, {"action": "needs_llm"}, {"should_notify": True}, {"label": "163"})
         legacy.assert_not_called()
-        self.assertEqual(result["status"], "pushed")
+        self.assertEqual(result["status"], "suppressed")
+        self.assertEqual(result["notification_text"], "")
         self.assertEqual(result["fast_path"]["module"], "github_actions")
-        text = result["notification_text"]
-        self.assertIn("### 📬 新邮件｜163", text)
-        self.assertIn("`普通` · `系统自动化通知`", text)
-        self.assertIn("**发件人** `notifications@github.com`", text)
-        self.assertIn("**主题** `[owner/repo] Run failed: docs-check - main (27134a8)`", text)
-        self.assertIn("**docs-check 工作流运行失败**", text)
-        self.assertIn("- 仓库：`owner/repo`", text)
-        self.assertIn("- 分支：`main`", text)
-        self.assertIn("- 提交：`27134a8`", text)
-        self.assertIn("- 耗时：23.0 秒", text)
-        self.assertIn("- 结果：`check` 作业失败，含 2 条注解", text)
-        self.assertIn("可查看运行结果以定位失败原因。", text)
-        self.assertIn("**快捷操作**", text)
-        self.assertIn("- [查看运行结果](https://github.com/owner/repo/actions/runs/49584345053)", text)
-        self.assertIn("> 引用本消息并：", text)
+        self.assertEqual(result["fast_path"]["version"], "2")
+        self.assertEqual(result["attachments"], [])
+        self.assertEqual(result["schedule"], [])
+        m["download_attachments"].assert_not_called()
+        m["upsert_schedule"].assert_not_called()
+        m["install_reminder_cron"].assert_not_called()
+        m["_persist_delivery"].assert_called_once()
+        persist_args = m["_persist_delivery"].call_args.args
+        persisted_analysis = persist_args[1]
+        self.assertFalse(persisted_analysis["should_notify"])
+        self.assertEqual(persisted_analysis["suppressed_by_policy"], "github_run_failed_silent")
+        self.assertEqual(persisted_analysis["fast_path_module"], "github_actions")
+        self.assertEqual(persist_args[2], "")
+        self.assertEqual(persist_args[3], "suppressed")
+
+    def test_02b_github_run_failed_silenced_on_llm_route_with_attachments(self):
+        email = _email("[owner/repo] Run failed: docs-check - main (27134a8)", GITHUB_BODY, "notifications@github.com", account="163")
+        email["attachments"] = [{"filename": "log.txt"}]
+        email["has_attachments"] = True
+        decision = {
+            "classification": {"category": "personal_or_general", "label": "个人/一般邮件", "confidence": 0.9},
+            "importance": {"level": "normal", "reason": "x"},
+            "notification": {"should_notify": True, "content_mode": "summary_only", "summary_style": "paragraph",
+                             "summary": "llm", "key_points": [], "original_policy": "none", "original_reason": "",
+                             "special_card": "none"},
+            "action": {"required": False, "type": "", "description": "", "next_step": ""},
+            "deadline": {"has_deadline": False, "datetime": "", "date_text": "", "confidence": 0.0},
+            "attachments": {"present": True, "policy": "none", "important_names": [], "reason": ""},
+            "risk": {"level": "none", "notes": []},
+            "evidence": {"source_fields": ["subject"], "uncertainties": []},
+        }
+        with self._common() as m, \
+             mock.patch("importlib.reload", side_effect=lambda mod: mod), \
+             mock.patch("email_semantic_engine.analyze_email", return_value={
+                 "ok": True, "schema_valid": True, "fallback_used": False, "timeout": False,
+                 "decision": decision, "message_key": "m", "model": "deepseek-flash",
+             }) as analyze, \
+             mock.patch("email_semantic_engine.persist_production_observation", return_value={"ok": True}), \
+             mock.patch("email_editorial_review.review_notification", return_value={"ok": False, "errors": ["offline"]}), \
+             mock.patch.object(email_delivery, "_ew_v4_original_deliver_email") as legacy:
+            m["production_route_enabled"].return_value = True
+            result = email_delivery.deliver_email(email, {"action": "needs_llm"}, {"should_notify": True}, {"label": "163"})
+        analyze.assert_called_once()
+        legacy.assert_not_called()
+        self.assertEqual(result["status"], "suppressed")
+        self.assertEqual(result["notification_text"], "")
+        self.assertEqual(result["fast_path"], {})
+        m["download_attachments"].assert_not_called()
         persisted_analysis = m["_persist_delivery"].call_args.args[1]
-        # A plain system_automation_notice would be suppressed by the default
-        # policy; the terminal fast-path decision keeps the gold push behaviour.
-        self.assertTrue(persisted_analysis["should_notify"])
+        self.assertFalse(persisted_analysis["should_notify"])
+        self.assertEqual(persisted_analysis["suppressed_by_policy"], "github_run_failed_silent")
 
     def test_03_disabled_fast_path_keeps_llm_route(self):
         self.config_path.write_text(json.dumps({

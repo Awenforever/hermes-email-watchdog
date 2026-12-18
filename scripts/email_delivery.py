@@ -40,10 +40,24 @@ SUSPICIOUS_TLDS = (".tk", ".ml", ".ga", ".cf", ".gq", ".xyz", ".top", ".club")
 
 from email_timeutil import parse_datetime
 
+def _github_run_failed_silent(email: dict) -> bool:
+    """Operator policy 2026-12-18: GitHub Actions run-failed mail never pushes."""
+    try:
+        import email_fast_path_github
+        return bool(email_fast_path_github.is_run_failed_notification(email or {}))
+    except Exception:
+        return False
+
+
 def deliver_email(email: dict, rule_result: dict, analysis: dict, account: dict, semantic: dict = None) -> dict:
     """Apply delivery decision and side effects. Returns notification payload."""
     analysis = analysis or {}
-    if analysis.get("should_notify") is False:
+    github_silent = _github_run_failed_silent(email)
+    if analysis.get("should_notify") is False or github_silent:
+        if github_silent:
+            analysis = dict(analysis or {})
+            analysis["should_notify"] = False
+            analysis["suppressed_by_policy"] = "github_run_failed_silent"
         _persist_delivery(email, analysis, "", "skipped")
         return {"notification_text": "", "attachments": [], "schedule": [], "status": "skipped"}
 
@@ -2327,6 +2341,11 @@ if _ew_prod_previous_deliver_email is not None and not getattr(_ew_prod_previous
             # mail loss. Publish the transparent evidence-only card instead.
             if evidence_fallback_reason:
                 prod_analysis["should_notify"] = True
+            # Operator policy (2026-12-18): GitHub Actions run-failed mails are
+            # silently recorded for audit and never pushed, on any route.
+            if _github_run_failed_silent(email or {}):
+                prod_analysis["should_notify"] = False
+                prod_analysis["suppressed_by_policy"] = "github_run_failed_silent"
             if prod_analysis.get("should_notify") is False:
                 _persist_delivery(email or {}, prod_analysis, "", "suppressed")
                 result = {

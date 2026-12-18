@@ -44,9 +44,11 @@ Email Watchdog 以只读方式持续理解新邮件。它不是机械地“总�
 
 ### 确定性快速通道（0.23.0 起默认开启）
 
-对少数结构稳定、历史金标一致的邮件族，插件默认走确定性快速通道，跳过两次模型调用直接生成同一 schema 的决策与卡片：验证码（已登记服务商保留各自的 identity/importance 分档；其他任意发件人只要正文/主题含可锚定验证码与验证意图即按通用策略命中，附反诈/票据/电话/金额/优惠码等负例守卫）、GitHub Actions 失败通知、Google 账户安全提醒/数据共享通知、npm 发布成功确认、中信信用卡每日交易汇总。未命中、证据不足、schema 校验失败、模块被禁用或任何异常都会原样回退到现有模型路径；只读边界、去重、卡片 chrome 与投递链路保持不变。
+对少数结构稳定、历史金标一致的邮件族，插件默认走确定性快速通道，跳过两次模型调用直接生成同一 schema 的决策与卡片：验证码（已登记服务商保留各自的 identity/importance 分档；其他任意发件人只要正文/主题含可锚定验证码与验证意图即按通用策略命中，附反诈/票据/电话/金额/优惠码等负例守卫）、GitHub Actions 失败通知（**0.26.1 起静默：仅保留只读审计记录，不推送**）、Google 账户安全提醒/数据共享通知、npm 发布成功确认、中信信用卡每日交易汇总。未命中、证据不足、schema 校验失败、模块被禁用或任何异常都会原样回退到现有模型路径；只读边界、去重、卡片 chrome 与投递链路保持不变。
 
 配置项 `notification.fast_path` 默认 `{"enabled": true, "modules": {}}`；如需回到全量模型路径，把 `enabled` 设为 `false`，或把 `modules.<模块名>` 设为 `false` 单独关闭某个模块。金标回归结果与字段归属见 [docs/FAST_PATH.md](docs/FAST_PATH.md)。
+
+**GitHub Actions 静默策略（0.26.1 起）**：来自 `notifications@github.com`、主题形如 `[owner/repo] Run failed: <workflow> - <branch> (<sha>)` 或 `[owner/repo] PR run failed: … (<sha>)` 的邮件只记录只读审计（生产路由 `push_status=suppressed`、旧路由 `skipped`，保留分类/摘要/卡片证据），**不生成通知文本、不推送**；无论快速通道是否开启、是否走模型路由、是否带附件，都按此策略静默。其他 GitHub 邮件（PR 评论/Review 等）不受影响。
 
 ### Agently 凭据周期性保活与属主守护（0.24.0 起；0.26.0 加固）
 

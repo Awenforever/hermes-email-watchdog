@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.26.1 - 2026-12-18
+
+Keep GitHub Actions `Run failed` / `PR run failed` notifications silent (read-only audit only, never pushed).
+
+- Per operator policy (2026-12-18), GitHub run-failed mails are recorded with `push_status=suppressed` (production route) / `skipped` (legacy route) and no notification text is produced; the mailbox stays read-only and the audit/decision record is preserved.
+- `email_fast_path_github` (version 2) now sets `notification.should_notify=False` for matched failures; its summary/card/facts remain available for audit and gold tooling.
+- Delivery layer adds a sender+subject suppression gate (`is_run_failed_notification`: `notifications@github.com` plus `[repo] (PR )?Run failed: … (sha)`) applied on every route — including when fast path is disabled, the module is disabled, an LLM decision would otherwise notify, or the failure mail carries attachments.
+- Fast-path gold regression: new documented mismatch rule `policy_github_silent` (historical gold rows were pushed; current policy is silent). README/FAST_PATH/DEVELOPMENT_MEMORANDUM updated; tests cover fast-path suppression, LLM-route suppression with attachments, and sender/subject matching.
+
 ## 0.26.0 - 2026-12-18
 
 Harden Agently OAuth keepalive against credential-store ownership drift and shorten failure detection/retry.
