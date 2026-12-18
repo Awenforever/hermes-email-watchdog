@@ -136,11 +136,13 @@ DEFAULT_CONFIG = {
     },
     # EMAIL_WATCHDOG_AGENTLY_KEEPALIVE_V1: periodic refresh of Agently CLI
     # OAuth credentials inside the watchdog loop (silent when CLI/workspace is
-    # absent; edge alerts on invalid_grant/timeout via the notification outbox).
+    # absent; per-scan ownership/permission preflight; fast retry and edge alerts
+    # on invalid_grant/credential-store drift/timeout via the notification outbox).
     "agently_keepalive": {
         "enabled": True,
         "interval_hours": 12,
         "timeout_seconds": 30,
+        "retry_minutes": 15,
         "workspaces": ["hermes"],
         "alert_on_failure": True,
         "cli": "",

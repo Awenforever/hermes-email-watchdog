@@ -33,6 +33,9 @@ DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_WORKSPACES = ("hermes",)
 DEFAULT_ALERT_ON_FAILURE = True
 TRANSIENT_ALERT_THRESHOLD = 2
+DEFAULT_RETRY_MINUTES = 15.0
+DEFINITIVE_STATUSES = {"invalid_grant", "credential_store_unwritable"}
+DEFINITIVE_ERROR_TYPES = {"invalid_grant", "credential_store_unwritable", "ownership_drift"}
 
 _SECRET_RE = re.compile(r"(?i)((?:access_token|refresh_token|id_token|token|bearer|authorization)\s*[:=]\s*)\S+")
 
@@ -89,11 +92,14 @@ def settings(config: Mapping[str, Any] | None = None) -> Dict[str, Any]:
         interval = 0.0
     timeout = _as_float(block.get("timeout_seconds"), DEFAULT_TIMEOUT_SECONDS)
     timeout = max(5.0, min(timeout, 120.0))
+    retry = _as_float(block.get("retry_minutes"), DEFAULT_RETRY_MINUTES)
+    retry = max(1.0, min(retry, 240.0))
 
     return {
         "enabled": _as_bool(block.get("enabled"), DEFAULT_ENABLED),
         "interval_hours": interval,
         "timeout_seconds": timeout,
+        "retry_minutes": retry,
         "workspaces": workspaces,
         "alert_on_failure": _as_bool(block.get("alert_on_failure"), DEFAULT_ALERT_ON_FAILURE),
         "cli": str(block.get("cli") or "").strip(),
@@ -250,6 +256,93 @@ def _build_env(workspace: str, base_env: Mapping[str, str] | None = None) -> Dic
     return env
 
 
+def _current_uid() -> Optional[int]:
+    getter = getattr(os, "geteuid", None)
+    if getter is None:
+        return None
+    try:
+        return int(getter())
+    except Exception:
+        return None
+
+
+def _store_entries(workspace: str, base_env: Mapping[str, str] | None = None) -> List[tuple[str, Path]]:
+    env = os.environ if base_env is None else base_env
+    home = str(env.get("HOME") or env.get("HERMES_HOME") or "")
+    if not home:
+        try:
+            home = str(Path.home())
+        except Exception:
+            home = ""
+    if not home:
+        return []
+    root = Path(home)
+    share = root / ".local" / "share" / "agently-cli"
+    ws_share = share / "agents" / workspace
+    cfg = root / ".agently-cli"
+    ws_cfg = cfg / "agents" / workspace
+    return [
+        ("file", ws_share / "bootstrap_token.enc"),
+        ("file", ws_cfg / "config.json"),
+        ("file", share / "master.key"),
+        ("file", ws_share / "master.key"),
+        ("file", ws_cfg / "update-state.json"),
+        ("dir", ws_share),
+        ("dir", ws_cfg),
+        ("dir", share),
+        ("dir", cfg),
+    ]
+
+
+def inspect_store(
+    workspace: str,
+    *,
+    base_env: Mapping[str, str] | None = None,
+    expected_uid: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    """Cheap local credential-store preflight (no network, no token reads).
+
+    Detects ownership drift and non-readable/non-writable canonical paths before
+    invoking the CLI. This catches an accidental root-run agently-cli (which
+    rewrites the token store as root:root 0600) within one watchdog scan, and
+    refuses to run refresh under a different uid than the existing store.
+    A workspace with no store yet is intentionally silent (never logged in).
+    """
+    if expected_uid is None:
+        expected_uid = _current_uid()
+    issues: List[str] = []
+    for kind, path in _store_entries(workspace, base_env):
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            issues.append(f"{path}: stat failed ({exc.strerror or exc})")
+            continue
+        mode = st.st_mode & 0o777
+        if expected_uid is not None and st.st_uid != expected_uid:
+            issues.append(
+                f"{path}: owner uid={st.st_uid} gid={st.st_gid} mode={mode:o}, "
+                f"current process uid={expected_uid}; ownership must match the process user"
+            )
+            continue
+        wanted = os.R_OK | os.W_OK | (os.X_OK if kind == "dir" else 0)
+        if not os.access(path, wanted):
+            uid_text = str(expected_uid) if expected_uid is not None else "?"
+            issues.append(
+                f"{path}: not readable/writable by current process uid={uid_text} "
+                f"(owner uid={st.st_uid} gid={st.st_gid} mode={mode:o})"
+            )
+    if not issues:
+        return None
+    owner_issue = any("ownership must match the process user" in item for item in issues)
+    return {
+        "status": "credential_store_unwritable",
+        "error_type": "ownership_drift" if owner_issue else "credential_store_unwritable",
+        "error": _sanitize_error("; ".join(issues[:4])),
+    }
+
+
 def refresh_store(
     workspace: str,
     cli_path: str,
@@ -299,6 +392,12 @@ def refresh_store(
         or "reauth" in lowered
     ):
         status = "invalid_grant"
+    elif (
+        error_type in {"credential_store_unwritable", "ownership_drift"}
+        or "permission denied" in lowered
+        or "credential_store" in error_type.lower()
+    ):
+        status = "credential_store_unwritable"
     elif error_type == "auth" or "authorization required" in lowered or "not logged in" in lowered:
         status = "not_logged_in"
     else:
@@ -309,6 +408,8 @@ def refresh_store(
 def _failure_reason(status: str, error_type: str) -> str:
     if status == "invalid_grant":
         return "refresh token 已失效（invalid_grant）"
+    if status == "credential_store_unwritable" or error_type in {"credential_store_unwritable", "ownership_drift"}:
+        return "凭据库不可读写（常见原因：曾被 root 运行 agently-cli 改写属主/权限）"
     if status == "not_logged_in":
         return "凭据不存在或未登录"
     if status == "timeout":
@@ -316,7 +417,29 @@ def _failure_reason(status: str, error_type: str) -> str:
     return f"刷新返回错误（{error_type or 'error'}）"
 
 
-def _alert_text(workspace: str, status: str, error_type: str, alert_id: str, failures: int) -> str:
+def _remediation(status: str, error_type: str) -> str:
+    if status == "credential_store_unwritable" or error_type in {"credential_store_unwritable", "ownership_drift"}:
+        return (
+            "先确认凭据路径属主为运行 Hermes 的服务用户（容器内通常 hermes:hermes 10000），"
+            "修复属主后再重试 auth refresh；不要以 root 运行 agently-cli。"
+            "若修复后仍 invalid_grant，再用同一服务用户、HOME=/opt/data、AGENTLY_WORKSPACE=hermes 重新完成一次 auth login。"
+        )
+    if status == "invalid_grant":
+        return (
+            "重新完成一次 Agently 设备登录授权（auth login），登录与刷新必须使用同一服务用户和 workspace；"
+            "保活任务恢复后会自动清除告警。"
+        )
+    return "保活会在 retry_minutes（默认 15 分钟）后自动重试；连续失败两次仍失败会告警，恢复后自动清除告警状态。"
+
+
+def _alert_text(
+    workspace: str,
+    status: str,
+    error_type: str,
+    alert_id: str,
+    failures: int,
+    error: str = "",
+) -> str:
     lines = [
         "⚠️ **Agently 授权保活失败**",
         "",
@@ -324,9 +447,13 @@ def _alert_text(workspace: str, status: str, error_type: str, alert_id: str, fai
         f"- 状态：{_failure_reason(status, error_type)}",
         f"- 首次发现：{alert_id}",
         f"- 连续失败：{failures} 次",
+    ]
+    if error:
+        lines.append(f"- 详情：{error}")
+    lines += [
         "",
         "影响：该 workspace 的 Agently 发信将无法投递；周期性刷新无法恢复失效的 refresh token。",
-        "处理：重新完成一次 Agently 设备登录授权（auth login），保活任务恢复后会自动清除告警。",
+        f"处理：{_remediation(status, error_type)}",
     ]
     return "\n".join(lines)
 
@@ -368,7 +495,7 @@ def _update_store(
 
     error_type = str(result.get("error_type") or status)
     previously_healthy = bool(prev.get("last_ok_at")) or str(prev.get("status") or "") == "ok"
-    if status == "invalid_grant":
+    if status in DEFINITIVE_STATUSES or error_type in DEFINITIVE_ERROR_TYPES:
         failures = int(prev.get("consecutive_failures") or 0) + 1
         alertable = True
     elif status == "not_logged_in":
@@ -397,7 +524,7 @@ def _update_store(
             "status": status,
             "error_type": error_type,
             "alert_id": alert_id,
-            "text": _alert_text(workspace, status, error_type, alert_id, failures),
+            "text": _alert_text(workspace, status, error_type, alert_id, failures, str(result.get("error") or "")),
             "metadata": {
                 "kind": "agently_keepalive_alert",
                 "workspace": workspace,
@@ -414,6 +541,7 @@ def summarize(state: Mapping[str, Any], cfg: Mapping[str, Any] | None = None) ->
     summary: Dict[str, Any] = {
         "enabled": bool((cfg or {}).get("enabled", DEFAULT_ENABLED)),
         "interval_hours": (cfg or {}).get("interval_hours", DEFAULT_INTERVAL_HOURS),
+        "retry_minutes": (cfg or {}).get("retry_minutes", DEFAULT_RETRY_MINUTES),
         "workspaces": list((cfg or {}).get("workspaces") or []),
         "last_tick_at": str(state.get("last_tick_at") or ""),
         "last_result": str(state.get("last_result") or ""),
@@ -435,7 +563,33 @@ def summarize(state: Mapping[str, Any], cfg: Mapping[str, Any] | None = None) ->
     return summary
 
 
-def _is_due(state: Mapping[str, Any], interval_hours: float, now: datetime) -> bool:
+def _stores_attention(stores: Any) -> bool:
+    if not isinstance(stores, Mapping):
+        return False
+    for value in stores.values():
+        if not isinstance(value, Mapping):
+            continue
+        status = str(value.get("status") or "")
+        error_type = str(value.get("error_type") or "")
+        if status in {"invalid_grant", "credential_store_unwritable", "error", "timeout"} or error_type in DEFINITIVE_ERROR_TYPES:
+            return True
+        if status == "not_logged_in" and int(value.get("consecutive_failures") or 0) > 0:
+            return True
+    return False
+
+
+def _state_attention(state: Mapping[str, Any]) -> bool:
+    if str(state.get("last_result") or "") == "attention":
+        return True
+    return _stores_attention(state.get("stores"))
+
+
+def _is_due(
+    state: Mapping[str, Any],
+    interval_hours: float,
+    now: datetime,
+    retry_minutes: float = DEFAULT_RETRY_MINUTES,
+) -> bool:
     last = _parse_time(state.get("last_tick_at"))
     if last is None:
         return True
@@ -445,6 +599,8 @@ def _is_due(state: Mapping[str, Any], interval_hours: float, now: datetime) -> b
         return True
     if elapsed < 0:
         return True
+    if _state_attention(state):
+        return elapsed >= max(0.0, float(retry_minutes)) * 60.0
     return elapsed >= max(0.0, float(interval_hours)) * 3600.0
 
 
@@ -457,7 +613,14 @@ def tick(
     force: bool = False,
     base_env: Mapping[str, str] | None = None,
 ) -> Dict[str, Any]:
-    """Refresh due Agently workspaces and return alerts to enqueue."""
+    """Refresh due Agently workspaces and return alerts to enqueue.
+
+    A cheap local store preflight runs on every watchdog scan (no network), so
+    ownership/permission drift raises an immediate edge alert even between the
+    12-hour refresh cadence. After any failure the next attempt uses
+    retry_minutes (default 15) instead of waiting a full interval; once a local
+    ownership problem is fixed, the very next scan retries immediately.
+    """
     cfg = settings(config)
     path = Path(state_path) if state_path else default_state_path()
     now_dt = _now_dt(now)
@@ -467,8 +630,6 @@ def tick(
         state = _load_state(path)
         if not cfg["enabled"]:
             return {"ran": False, "reason": "disabled", "alerts": [], "summary": summarize(state, cfg)}
-        if not force and not _is_due(state, cfg["interval_hours"], now_dt):
-            return {"ran": False, "reason": "not_due", "alerts": [], "summary": summarize(state, cfg)}
         cli_path = _resolve_cli(cfg)
         if not cli_path or not cfg["workspaces"]:
             return {
@@ -477,17 +638,72 @@ def tick(
                 "alerts": [],
                 "summary": summarize(state, cfg),
             }
-
-        alerts: List[Dict[str, Any]] = []
         stores = state.setdefault("stores", {})
-        for workspace in cfg["workspaces"]:
-            result = refresh_store(
-                workspace,
-                cli_path,
-                timeout=cfg["timeout_seconds"],
-                runner=runner,
-                base_env=base_env,
-            )
+        workspaces = list(cfg["workspaces"])
+        preflight = {workspace: inspect_store(workspace, base_env=base_env) for workspace in workspaces}
+        due = force or _is_due(state, cfg["interval_hours"], now_dt, cfg["retry_minutes"])
+
+        if not due:
+            new_failures: List[tuple[str, Dict[str, Any]]] = []
+            for workspace in workspaces:
+                issue = preflight.get(workspace)
+                if not issue:
+                    continue
+                prev = stores.get(workspace) if isinstance(stores.get(workspace), Mapping) else {}
+                same = (
+                    str(prev.get("status") or "") == str(issue.get("status") or "")
+                    and str(prev.get("error_type") or "") == str(issue.get("error_type") or "")
+                )
+                if not same:
+                    new_failures.append((workspace, issue))
+            if new_failures:
+                alerts: List[Dict[str, Any]] = []
+                for workspace, issue in new_failures:
+                    entry, alert = _update_store(
+                        workspace,
+                        stores.get(workspace) or {},
+                        issue,
+                        now_iso,
+                        cfg["alert_on_failure"],
+                    )
+                    stores[workspace] = entry
+                    if alert is not None:
+                        alerts.append(alert)
+                state["last_tick_at"] = now_iso
+                state["last_result"] = "attention" if _stores_attention(stores) else "ok"
+                _save_state(path, state)
+                return {
+                    "ran": True,
+                    "reason": "store_preflight_failed",
+                    "alerts": alerts,
+                    "summary": summarize(state, cfg),
+                }
+            recovered_local = False
+            for workspace in workspaces:
+                if preflight.get(workspace) is not None:
+                    continue
+                prev = stores.get(workspace) if isinstance(stores.get(workspace), Mapping) else {}
+                if str(prev.get("error_type") or "") in {"credential_store_unwritable", "ownership_drift"}:
+                    recovered_local = True
+                    break
+            if not recovered_local:
+                return {"ran": False, "reason": "not_due", "alerts": [], "summary": summarize(state, cfg)}
+
+        alerts = []
+        refreshed = False
+        for workspace in workspaces:
+            issue = preflight.get(workspace)
+            if issue is not None:
+                result = issue
+            else:
+                refreshed = True
+                result = refresh_store(
+                    workspace,
+                    cli_path,
+                    timeout=cfg["timeout_seconds"],
+                    runner=runner,
+                    base_env=base_env,
+                )
             entry, alert = _update_store(
                 workspace,
                 stores.get(workspace) or {},
@@ -498,16 +714,15 @@ def tick(
             stores[workspace] = entry
             if alert is not None:
                 alerts.append(alert)
-        attention = bool(alerts) or any(
-            str(v.get("status") or "") in {"invalid_grant", "error", "timeout"}
-            or (str(v.get("status") or "") == "not_logged_in" and int(v.get("consecutive_failures") or 0) > 0)
-            for v in stores.values()
-            if isinstance(v, Mapping)
-        )
         state["last_tick_at"] = now_iso
-        state["last_result"] = "attention" if attention else "ok"
+        state["last_result"] = "attention" if _stores_attention(stores) else "ok"
         _save_state(path, state)
-        return {"ran": True, "reason": "refreshed", "alerts": alerts, "summary": summarize(state, cfg)}
+        return {
+            "ran": True,
+            "reason": "refreshed" if refreshed else "store_preflight_failed",
+            "alerts": alerts,
+            "summary": summarize(state, cfg),
+        }
 
 
 def _main(argv: List[str] | None = None) -> int:

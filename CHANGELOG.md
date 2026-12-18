@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.26.0 - 2026-12-18
+
+Harden Agently OAuth keepalive against credential-store ownership drift and shorten failure detection/retry.
+
+- Root cause of the 2026-12-18 production auth failure: keepalive existed since 0.24.0, but a verification command run as the container default root (`docker exec ... agently-cli +me`) auto-refreshed the token and rewrote `/opt/data/.local/share/agently-cli/agents/hermes/bootstrap_token.enc` as `root:root 0600`. The gateway runs as `hermes` (uid 10000), so keepalive received `credential_store_unwritable` permission denied. It retried only every 12 hours, treated the permission error as a generic transient needing two failures (about 24 hours) and then the refresh token expired/was rejected (`invalid_grant`).
+- New per-scan local credential-store preflight (`inspect_store`) checks canonical path ownership/read-write access without reading token contents or making network calls. Ownership drift or an uid mismatch between the current process and an existing store produces an immediate, once-per-cycle alert with path/uid detail and remediation, and the CLI is not invoked. This also prevents a manually forced tick run as root from rewriting a `hermes`-owned store.
+- New `agently_keepalive.retry_minutes` config (default 15, range 1–240): after any failed attempt, retry after `retry_minutes` instead of a full `interval_hours`; once a local ownership/permission issue is fixed, the very next watchdog scan retries immediately. `invalid_grant`, `credential_store_unwritable` and `ownership_drift` alert immediately (edge triggered); transient timeout/transport errors still alert only after two consecutive failures. Recovery clears alert state.
+- Alerts for credential-store errors now include the diagnostic ownership/permission detail and explicitly instruct fixing the owner/`chown` back to the service user and never running `agently-cli` as root; `invalid_grant` keeps the re-authentication instructions. README/config template/defaults/tests updated; version 0.26.0.
+
 ## 0.25.1 - 2026-12-17
 
 Don't burn the himalaya login budget when the direct IMAP transport itself is down.

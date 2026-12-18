@@ -80,6 +80,7 @@
     "enabled": true,
     "interval_hours": 12,
     "timeout_seconds": 30,
+    "retry_minutes": 15,
     "workspaces": [
       "hermes"
     ],
