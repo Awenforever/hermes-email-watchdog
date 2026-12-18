@@ -102,6 +102,12 @@ RULES: Dict[str, Dict[str, str]] = {
         "description": "GitHub CI failure notifications: gold action.required=True is sporadic editorial "
                        "live_action (39/1213) with generic descriptions; fast path policy is False.",
     },
+    "policy_github_silent": {
+        "kind": "policy",
+        "description": "Operator policy 2026-12-18: GitHub Actions run-failed notifications stay read-only "
+                       "for audit but are never pushed; the fast-path decision sets should_notify=False, "
+                       "while historical gold rows were pushed.",
+    },
     "gold_noise_github_category": {
         "kind": "gold_noise",
         "description": "Two LLM-validated GitHub runs were labelled unknown_needs_llm although the same "
@@ -436,6 +442,8 @@ def explain_mismatch(
         ):
             return "gold_noise_vc_importance"
     elif module == "github_actions":
+        if field == "should_notify":
+            return "policy_github_silent"
         if field == "importance" and gold["importance"] in {"normal", "low"}:
             return "policy_github_importance"
         if field == "action_required" and gold["action_required"]:

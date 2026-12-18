@@ -98,8 +98,8 @@ Top sender families and the routing decision:
 
 | Family (sender pattern) | Rows | Dominant gold | Decision |
 |---|---|---|---|
-| GitHub Actions `Run failed …` (`notifications@github.com`) | 1264 | system_automation_notice; normal/low split 694/519 | **Fast path** `github_actions` |
-| GitHub Actions `PR run failed …` | 31 | system_automation_notice; low 29 / normal 2 | **Fast path** `github_actions` |
+| GitHub Actions `Run failed …` (`notifications@github.com`) | 1264 | system_automation_notice; normal/low split 694/519 | **Fast path** `github_actions`; since 0.26.1 `should_notify=false` (silent audit only, never pushed) |
+| GitHub Actions `PR run failed …` | 31 | system_automation_notice; low 29 / normal 2 | **Fast path** `github_actions`; since 0.26.1 `should_notify=false` (silent audit only, never pushed) |
 | GitHub reply threads (`Re: […]`) | 44 | system_automation_notice / personal / research | LLM (free-form threads) |
 | npm `Successfully published …` (`support@npmjs.com`) | 315 | system_automation_notice / low (284/287 llm rows) | **Fast path** `npm_publish` |
 | npm account notices (token/2FA/OTP) | 8 | mixed categories | LLM (OTP goes through `verification_code`) |
@@ -201,10 +201,12 @@ Key properties:
 | Module | `NAME` | Preconditions | Owned policy |
 |---|---|---|---|
 | `email_fast_path_code.py` | `verification_code` | registered provider sender + subject family + grounded code + no attachments, OR any sender with grounded code + verification-code intent + no attachments | `verification_code` / `code_card` / importance by provider (Binance critical, Bybit high, npm high, OpenAI normal, USTC critical) or `high` for the generic policy / `action.required=false` / no deadline / risk none |
-| `email_fast_path_github.py` | `github_actions` | `notifications@github.com` + `[repo] (PR )?Run failed: … - … (sha)` + no attachments | `system_automation_notice` / `summary_only` / importance normal (policy) / `should_notify=true` / action false / no deadline |
+| `email_fast_path_github.py` | `github_actions` | `notifications@github.com` + `[repo] (PR )?Run failed: … - … (sha)` + no attachments | `system_automation_notice` / `summary_only` / importance normal (policy) / `should_notify=false` (0.26.1 silent policy) / action false / no deadline |
 | `email_fast_path_google.py` | `google_account` | `no-reply@accounts.google.com` `Security alert` (new sign-in, backup codes, app password, access grant) or `noreply-accounts@google.com` data sharing + no attachments | `account_security`; per-type importance/mode/risk (§4.2) |
 | `email_fast_path_npm.py` | `npm_publish` | `support@npmjs.com` + `Successfully published <pkg>@<ver>` + no attachments | `system_automation_notice` / `low` / `summary_only` / `should_notify=true` |
 | `email_fast_path_citic.py` | `citic_daily` | `service@service.citiccard.com` + subject `每日交易助手` + parsed date/amount + no attachments | `invoice_receipt` / `low` / `summary_only` / `should_notify=true` |
+
+**GitHub run-failed silence (0.26.1, operator policy 2026-12-18):** matched GitHub Actions failure mails are audit-only and never pushed (`should_notify=false`); the delivery layer also suppresses the same sender+subject family on every route via `is_run_failed_notification` (fast path disabled/disabled module, LLM decision, attachments, or evidence fallback). The deterministic summary/card remains available as recorded evidence but is not sent. The gold regression explains the historical `should_notify=true` rows with rule `policy_github_silent`.
 
 ### 4.2 Field ownership: fast path vs LLM
 
@@ -226,7 +228,7 @@ same `**发件人**`/`**主题**` block as the composer, never the model prose).
 The delivery route prepends the shared chrome and appends the interaction
 guidance, so matched mail keeps the historical gold card layout:
 
-* **GitHub Actions** (`Run failed` on a branch):
+* **GitHub Actions** (`Run failed` on a branch; card kept for audit only, never pushed since 0.26.1):
   `**<workflow> 工作流运行失败**` followed by
   `仓库`/`分支`/`提交`/`耗时`/`结果`（`<job>` 作业失败，含 N 条注解）/
   optional `通过作业`, the closing `可查看运行结果以定位失败原因。`, and

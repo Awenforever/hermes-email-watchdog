@@ -3,6 +3,12 @@
 This document records non-negotiable engineering invariants and regression
 history. It is intentionally separate from the product README.
 
+## 2026-12-18 — GitHub Actions run-failed notifications are silent (0.26.1)
+
+- Operator instruction (2026-12-18): `GitHub 的 run failed 邮件以后静默掉，不推送`. GitHub Actions `Run failed` / `PR run failed` notifications are audit-only and must never produce a push. Keep the read-only record (`push_status=suppressed` on the production route, `skipped` on the legacy route), classification, summary/card and facts for audit; do not drop or mutate mailbox state.
+- Fast path `email_fast_path_github` (VERSION 2) sets `notification.should_notify=False` for matched failures. Because fast path can be disabled, a module can be disabled, an email can carry attachments, or the durable LLM route can choose to notify, the delivery layer also applies a hard sender+subject gate (`email_fast_path_github.is_run_failed_notification`: `notifications@github.com` and `[repo] (PR )?Run failed: … (sha)`) on every route. Non-failure GitHub mails (PR comments/reviews, other subjects) and other senders are not suppressed by this rule.
+- Gold regression documents the policy mismatch as `policy_github_silent` (historical gold rows had `should_notify=true`). Tests cover fast-path suppression, LLM-route suppression with attachments, and sender/subject matching (`tests/test_email_fast_path.py`).
+
 ## 2026-12-18 — Agently keepalive must preflight ownership and retry fast (0.26.0)
 
 - The watchdog owns Agently OAuth keepalive (`email_agently_keepalive.tick`), default 12h refresh for canonical workspace `hermes`. It was present and working, but a 2026-12-17 verification ran `docker exec ... agently-cli +me` as the container default `root`; `+me` auto-refreshed and rewrote `bootstrap_token.enc` as `root:root 0600`. The gateway runs as `hermes` (uid 10000); keepalive then got `credential_store_unwritable` (permission denied) on 2026-12-17 22:41 and 2026-12-18 10:42. Because failures retried only after 12h and permission errors were treated as generic transient failures (2 consecutive), the alert did not fire until 10:42, and the refresh token subsequently failed with `invalid_grant` (user completed a new OAuth login on 2026-12-18 22:16).
