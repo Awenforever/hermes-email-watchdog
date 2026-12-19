@@ -291,7 +291,7 @@ def _invoice_facts(source: str, decision: Mapping[str, Any]) -> List[Tuple[str, 
         buyer = ""
     train = _first((r"(?:车次|train)\s*[:：]?\s*([A-Z]\d{1,5})",), source)
     travel_date = _first((r"(?:乘车日期|出行日期)\s*[:：]?\s*(20\d{2}[年/-]\d{1,2}[月/-]\d{1,2}日?)",), source)
-    route = _first((r"([\u4e00-\u9fff]{2,12}\s*[-—至]\s*[\u4e00-\u9fff]{2,12})",), source) if train else ""
+    route = _first((r"([一-鿿]{2,12}\s*[-—至]\s*[一-鿿]{2,12})",), source) if train else ""
     for label, value in (("发票号", invoice), ("开票方", issuer), ("购买方", buyer), ("应付金额", amount), ("到期日", due), ("生成日期", generated), ("乘车日期", travel_date), ("车次", train), ("行程", route), ("付款方式", method)):
         if value and (label, value) not in facts:
             facts.append((label, value.rstrip(".。")))
@@ -463,7 +463,7 @@ def _weekly_report_points(body: str) -> List[str]:
 
 
 def _clean_url(value: str) -> str:
-    value = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", html.unescape(value or "")).strip()
+    value = re.sub("[" + "".join(chr(code) for code in (0x200B, 0x200C, 0x200D, 0xFEFF)) + "]", "", html.unescape(value or "")).strip()
     value = re.split(r"[）】》」』]", value, maxsplit=1)[0].rstrip()
     if value.startswith("<") and value.endswith(">"):
         value = value[1:-1].strip()

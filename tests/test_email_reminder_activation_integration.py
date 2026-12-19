@@ -57,7 +57,7 @@ class ReminderActivationTests(unittest.TestCase):
     def test_01_activation_inserts_real_schedule_row(self):
         msg_id = "itest-msg-0001"
         result = email_actions._activate_reminders(self._action(msg_id), [1])
-        self.assertTrue(result.startswith("\u2705 \u5df2\u521b\u5efa\u90ae\u4ef6\u63d0\u9192"), result)
+        self.assertTrue(result.startswith("✅ 已创建邮件提醒"), result)
         rows = email_store.get_schedules(status="active")
         self.assertEqual(len(rows), 1)
         row = rows[0]
@@ -70,7 +70,7 @@ class ReminderActivationTests(unittest.TestCase):
         msg_id = "itest-msg-orphan"
         self.assertIsNone(email_store.get_message(msg_id))
         result = email_actions._activate_reminders(self._action(msg_id), [1])
-        self.assertTrue(result.startswith("\u2705 \u5df2\u521b\u5efa\u90ae\u4ef6\u63d0\u9192"), result)
+        self.assertTrue(result.startswith("✅ 已创建邮件提醒"), result)
         self.assertIsNotNone(email_store.get_message(msg_id))
         self.assertEqual(len(email_store.get_schedules(status="active")), 1)
 

@@ -281,8 +281,10 @@ def main() -> None:
         generated = state_root / "email_watchdog_himalaya/gmail.toml"
         content = generated.read_text(encoding="utf-8")
         ok("imap.gmail.com" in content and "smtp" not in content.lower() and "message.send" not in content, "generated TOML contract")
-        expected_secret_reader = "powershell.exe" if os.name == "nt" else "printenv"
-        ok(expected_secret_reader in content, "generated secret reader matches operating system")
+        if os.name == "nt":
+            ok("powershell.exe" in content, "generated secret reader matches operating system")
+        else:
+            ok("printf %s" in content and "EMAIL_WATCHDOG_IMAP_PASSWORD" in content, "generated secret reader matches operating system")
         ok(stat.S_IMODE(generated.stat().st_mode) == 0o600, "generated TOML mode")
         cfg = json.loads(Path(env["EMAIL_WATCHDOG_CONFIG"]).read_text(encoding="utf-8"))
         ok(cfg["safety"] == email_config.DEFAULT_CONFIG["safety"], "immutable safety")

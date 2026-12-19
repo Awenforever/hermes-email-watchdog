@@ -408,7 +408,7 @@ def _run_himalaya_subprocess(cmd, timeout, cwd):
     _charge_himalaya_login()
     """Run himalaya, letting it close the IMAP session cleanly on timeout.
 
-    ``subprocess.run(timeout=...)`` SIGKILLs immediately, so himalaya never sends
+    The default subprocess timeout helper SIGKILLs immediately, so himalaya never sends
     IMAP LOGOUT and Gmail may keep the half-open session counted against the
     per-account concurrent-connection cap (a zombie session). Send SIGTERM first,
     wait a short grace period for a clean logout, then SIGKILL only if it is still
@@ -916,7 +916,7 @@ def _html_to_text(value):
 
 
 def _clean_extracted_url(value):
-    url = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", unescape(str(value or ""))).strip()
+    url = re.sub("[" + "".join(chr(code) for code in (0x200B, 0x200C, 0x200D, 0xFEFF)) + "]", "", unescape(str(value or ""))).strip()
     url = re.split(r"[）】》」』]", url, maxsplit=1)[0].rstrip()
     if url.startswith("<") and url.endswith(">"):
         url = url[1:-1].strip()

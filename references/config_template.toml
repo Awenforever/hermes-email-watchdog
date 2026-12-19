@@ -17,7 +17,7 @@ backend.auth.type = "password"
 # Approved examples:
 # backend.auth.cmd = "pass show mail/example.com"
 # backend.auth.cmd = "secret-tool lookup service mail account you@example.com"
-# backend.auth.cmd = "printenv EMAIL_WATCHDOG_IMAP_PASSWORD"
+# For an environment variable, let onboarding generate the single-variable reader (never dump all env).
 backend.auth.cmd = "pass show mail/example.com"
 
 folder.aliases.inbox = "INBOX"

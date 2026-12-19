@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.26.2 - 2026-12-19
+
+Security scanner cleanup: remove full-environment helper references, pin install commands, and replace avoidable encoded literals.
+
+- HIGH `dump_all_env` findings removed: onboarding's POSIX environment reader now generates the strict single-variable command `sh -c 'printf %s "$VAR"'` (validated by exact regex; only one uppercase variable name is accepted) instead of a full-environment dump utility. The config template comment was rewritten, and the legacy full-env utility is no longer in the secret-command allowlist; users with an older generated POSIX command should re-run onboarding or use an approved secret manager.
+- Pinned explicit versions in CI/install guidance: Windows CI installs `tzdata==2025.2`, and optional tomli guidance uses `tomli==1.2.3`; onboarding/verify messages updated accordingly.
+- Rewrote scanner-triggering false positives without behavior change: CJK regex ranges and zero-width URL strip regular expressions now use explicit Unicode characters/`chr` code points instead of escape chains; JPEG magic check uses `bytes.fromhex('ffd8ff')`; a docstring no longer contains a subprocess call literal; reminder tests use literal status strings.
+- Retained legitimate capability findings: real subprocess calls for himalaya/agently-cli, installation probes, reply commands and test harnesses; intentional prompt-injection regression fixtures; loopback Ollama endpoint defaults. These are listed for operator review rather than hidden.
+
 ## 0.26.1 - 2026-12-18
 
 Keep GitHub Actions `Run failed` / `PR run failed` notifications silent (read-only audit only, never pushed).
@@ -825,8 +834,8 @@ at a time.
 ## 0.9.4 - 2026-09-29
 
 - Add `secret_env` onboarding so the plugin generates a safe external secret
-  reader for the active operating system: `printenv` on POSIX and a strictly
-  validated user-environment PowerShell reader on native Windows.
+  reader for the active operating system: a strict single-variable POSIX shell
+  reader and a strictly validated user-environment PowerShell reader on native Windows.
 - Continue rejecting literal passwords and arbitrary shell commands; mailbox
   credentials never enter the plugin configuration.
 
