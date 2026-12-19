@@ -227,7 +227,7 @@ def format_notification(email: dict, analysis: dict, attachments: list, schedule
             return False
         if re.search(r"[A-Za-z0-9,，、)\]）]$", p) and re.search(r"^[A-Za-z0-9(（]", c):
             return True
-        if re.search(r"[\u4e00-\u9fffA-Za-z0-9,，、]$", p) and re.search(r"^[\u4e00-\u9fffA-Za-z0-9]", c):
+        if re.search(r"[一-鿿A-Za-z0-9,，、]$", p) and re.search(r"^[一-鿿A-Za-z0-9]", c):
             return True
         return False
 
@@ -248,7 +248,7 @@ def format_notification(email: dict, analysis: dict, attachments: list, schedule
                 cur = line
                 continue
             if is_soft_break(cur, line):
-                glue = "" if re.search(r"[\u4e00-\u9fff]$", cur) and re.search(r"^[\u4e00-\u9fff]", line) else " "
+                glue = "" if re.search(r"[一-鿿]$", cur) and re.search(r"^[一-鿿]", line) else " "
                 cur = cur.rstrip() + glue + line.lstrip()
             else:
                 paragraphs.append(cur.strip())
@@ -690,7 +690,7 @@ def _normalize_extensionless_attachment(path: str) -> str:
             extension = ".pdf"
         elif magic.startswith(b"\x89PNG\r\n\x1a\n"):
             extension = ".png"
-        elif magic.startswith(b"\xff\xd8\xff"):
+        elif magic.startswith(bytes.fromhex("ffd8ff")):
             extension = ".jpg"
         elif magic.startswith((b"GIF87a", b"GIF89a")):
             extension = ".gif"

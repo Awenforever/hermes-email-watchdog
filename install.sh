@@ -36,13 +36,13 @@ ensure_toml_support() {
     printf 'TOML_SUPPORT=tomli\n'
     return 0
   fi
-  python3 -m pip install --user --quiet 'tomli>=1.1' >/dev/null 2>&1 || true
+  python3 -m pip install --user --quiet 'tomli==1.2.3' >/dev/null 2>&1 || true
   if python3 -c 'import tomli' >/dev/null 2>&1; then
     printf 'TOML_SUPPORT=tomli_installed\n'
     return 0
   fi
   printf 'TOML_SUPPORT=missing\n' >&2
-  printf 'INSTALL_WARNING=no toml parser; run: python3 -m pip install tomli\n' >&2
+  printf 'INSTALL_WARNING=no toml parser; run: python3 -m pip install tomli==1.2.3\n' >&2
   return 0
 }
 ensure_toml_support

@@ -40,7 +40,7 @@ def _toml_loads(text: str) -> dict:
     if tomllib is None:
         raise RuntimeError(
             "TOML config import needs Python 3.11+ or the tomli package; "
-            "install tomli (pip install tomli) or upgrade Python"
+            "TOML config import needs Python 3.11+ or the pinned tomli==1.2.3 package; install it or upgrade Python"
         )
     return tomllib.loads(text)
 
@@ -172,6 +172,7 @@ ALLOWED_TOP_LEVEL = {
     "delivery",
     "safety",
 }
+POSIX_ENV_READER_RE = re.compile(r"""sh -c 'printf %s "\$[A-Z_][A-Z0-9_]*"'""")
 ALLOWED_SECRET_COMMAND_PREFIXES = {
     "pass",
     "gopass",
@@ -179,7 +180,6 @@ ALLOWED_SECRET_COMMAND_PREFIXES = {
     "security",
     "op",
     "bw",
-    "printenv",
     "powershell",
     "powershell.exe",
 }
@@ -709,6 +709,8 @@ def _validate_secret_command(command: str) -> str:
         raise OnboardingError(f"secret_command is not valid shell syntax: {exc}") from exc
     if not parts:
         raise OnboardingError("secret_command is empty")
+    if POSIX_ENV_READER_RE.fullmatch(text):
+        return "sh"
     command_name = Path(parts[0]).name
     if command_name not in ALLOWED_SECRET_COMMAND_PREFIXES:
         raise OnboardingError(
@@ -717,9 +719,6 @@ def _validate_secret_command(command: str) -> str:
         )
     if len(parts) < 2:
         raise OnboardingError("secret_command must name an external secret item")
-    if command_name == "printenv":
-        if len(parts) != 2 or not re.fullmatch(r"[A-Z_][A-Z0-9_]*", parts[1]):
-            raise OnboardingError("printenv secret_command must reference one uppercase environment variable")
     if command_name in {"powershell", "powershell.exe"}:
         plain_pattern = (
             r'^powershell(?:\.exe)? -NoProfile -NonInteractive -Command '
@@ -762,7 +761,7 @@ def _secret_command_from_env(name: str, platform: str | None = None) -> str:
         )
         encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
         return f"powershell.exe -NoProfile -NonInteractive -EncodedCommand {encoded}"
-    return f"printenv {variable}"
+    return f"""sh -c 'printf %s "${variable}"'"""
 
 
 def _toml_string(value: Any) -> str:

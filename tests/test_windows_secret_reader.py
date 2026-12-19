@@ -25,10 +25,10 @@ class WindowsSecretReaderTests(unittest.TestCase):
         self.assertIn("GetEnvironmentVariable('EMAIL_WATCHDOG_IMAP_PASSWORD','User')", script)
         self.assertEqual("powershell.exe", onboarding._validate_secret_command(command))
 
-    def test_posix_reader_uses_printenv(self):
+    def test_posix_reader_uses_single_variable_printf(self):
         command = onboarding._secret_command_from_env("EMAIL_WATCHDOG_IMAP_PASSWORD", "posix")
-        self.assertEqual("printenv EMAIL_WATCHDOG_IMAP_PASSWORD", command)
-        self.assertEqual("printenv", onboarding._validate_secret_command(command))
+        self.assertEqual('sh -c \'printf %s "$EMAIL_WATCHDOG_IMAP_PASSWORD"\'', command)
+        self.assertEqual("sh", onboarding._validate_secret_command(command))
 
     def test_environment_name_and_powershell_body_reject_injection(self):
         with self.assertRaises(onboarding.OnboardingError):
