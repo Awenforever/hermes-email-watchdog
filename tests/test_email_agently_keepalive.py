@@ -346,10 +346,12 @@ class TickTests(unittest.TestCase):
     def test_preflight_refuses_mismatched_owner_without_cli_call(self):
         with tempfile.TemporaryDirectory() as td:
             home = _write_fake_store(Path(td) / "home")
+            token = home / ".local/share/agently-cli/agents/hermes/bootstrap_token.enc"
+            owner = token.stat().st_uid
             cfg = self._config(workspaces=["hermes"])
             runner = FakeRunner([])
             t0 = datetime(2026, 12, 18, 22, 0, tzinfo=timezone(timedelta(hours=8)))
-            with mock.patch.object(keepalive, "_current_uid", return_value=10000), \
+            with mock.patch.object(keepalive, "_current_uid", return_value=owner + 1000), \
                  mock.patch.object(keepalive, "_resolve_cli", return_value=cfg["agently_keepalive"]["cli"]):
                 result = keepalive.tick(cfg, state_path=Path(td) / "state.json", now=t0, runner=runner, base_env={"HOME": str(home)})
             self.assertTrue(result["ran"])

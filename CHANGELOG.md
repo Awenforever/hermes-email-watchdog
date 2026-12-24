@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.26.3 - 2026-12-24
+
+Hermes v1.1.x compatibility declaration and validation.
+
+- `requires_hermes` widened from `>=0.21.3,<1.1` to `>=0.21.3,<1.2`. Validated against the official desktop target `nousresearch/hermes-agent:v1.1.0-desktop@sha256:c234f5a10c9d99f66b17183dc464346e05b96a2b484d1b30a1cf5e1cda9cd1c8` (Hermes Agent v1.1.0, upstream `064c0c9d`): `hermes plugins validate --json` ok=true (15/15 checks, security scan safe); `hermes plugins doctor --ci` rc=0 (runtime discovery, manifest parsing, import and registration passed); isolated `HookRegistry` smoke loaded the hook for `gateway:startup`, `agent:start`, `message:inbound`, emitted `gateway:startup`, and delivered through a fake adapter with the expected delivery metadata; the full suite inside the v1.1.0 image passed 69 files / 803 cases / 0 skipped.
+- Fixed a uid-dependent test portability issue exposed when running the suite as the Hermes service user (uid 10000): the keepalive ownership-drift test now patches the current uid to `owner + 1000` instead of a hard-coded 10000. No production runtime behavior changed.
+- Compatibility notes: Hermes v1.1 keeps existing `register(ctx)` plugins working (the new `hermes_sdk` is recommended for new plugins), and old internal plugin imports still work through v1.2. This plugin still imports a few private core seams (`gateway.run._gateway_runner_ref`, `hermes_time.get_timezone_name`, `agent.auxiliary_client.call_llm`); `plugins validate` reports them as warnings, not errors, and the v1.1.0 smoke exercises the delivery seam. They must be migrated before Hermes v1.3 removes old internal imports.
+
 ## 0.26.2 - 2026-12-19
 
 Security scanner cleanup: remove full-environment helper references, pin install commands, and replace avoidable encoded literals.
