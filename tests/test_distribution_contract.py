@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class DistributionContractTests(unittest.TestCase):
-    def test_manifest_hermes_range_covers_v104_and_legacy(self):
+    def test_manifest_hermes_range_covers_v110_and_legacy(self):
         text = (ROOT / "plugin.yaml").read_text(encoding="utf-8")
-        self.assertIn('requires_hermes: ">=0.21.3,<1.1"', text)
+        self.assertIn('requires_hermes: ">=0.21.3,<1.2"', text)
 
     def test_public_defaults_inherit_hermes_models(self):
         import sys
